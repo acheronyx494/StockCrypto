@@ -1156,17 +1156,7 @@ INDEXES = [
 # ---------------------------------------------------------------------------
 # Data layer: errors, cache, HTTP, crypto + stock fetchers
 # ---------------------------------------------------------------------------
-class NetworkError(RuntimeError):
-    """Couldn't reach the internet / provider failed."""
-
-
-class UnknownAsset(LookupError):
-    """Symbol / coin doesn't exist."""
-
-
-class RateLimited(NetworkError):
-    """Provider asked us to slow down (HTTP 429)."""
-
+from stockcrypto.errors import NetworkError, RateLimited, UnknownAsset
 
 def _cache_file(key: str) -> Path:
     return CACHE_DIR / f"{slugify(key)}.json"
