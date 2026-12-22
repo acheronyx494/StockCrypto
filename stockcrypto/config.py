@@ -1,10 +1,13 @@
 """Central application configuration and terminal style constants."""
 
+import os
 from pathlib import Path
 
 APP_NAME = "StockCrypto"
 VERSION = "1.3.0"
-BASE_DIR = Path(__file__).resolve().parent.parent
+_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_HOME = _SOURCE_ROOT if (_SOURCE_ROOT / "requirements.txt").is_file() else Path.home() / ".stockcrypto"
+BASE_DIR = Path(os.environ.get("STOCKCRYPTO_HOME", str(_DEFAULT_HOME))).expanduser()
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
 DATA_FILE = BASE_DIR / "data.json"
