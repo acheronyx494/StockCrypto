@@ -20,7 +20,47 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.0")
+        self.assertEqual(StockCrypto.VERSION, "1.3.1")
+
+
+class LiveTickerTests(unittest.TestCase):
+    def test_crypto_history_is_extracted(self):
+        payload = {"prices": [[1, 10.0], [2, 11.5], [3, None], [4, 12.0]]}
+        with patch("stockcrypto.app._get_json", return_value=payload):
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}), [10.0, 11.5, 12.0])
+
+    def test_stock_history_is_extracted(self):
+        payload = {"chart": {"result": [{"indicators": {"quote": [{"close": [20.0, None, 21.5]}]}}]}}
+        with patch("stockcrypto.app._get_json", return_value=payload):
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "stock", "id": "AAPL"}), [20.0, 21.5])
+
+    def test_history_failure_does_not_break_ticker(self):
+        with patch("stockcrypto.app._get_json", side_effect=NetworkError("offline")):
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}), [])
+
+    def test_live_frame_renders_chart_when_history_exists(self):
+        output = io.StringIO()
+        console = stockcrypto.app.make_console(file=output, force_terminal=False)
+        with patch("stockcrypto.app.plot_chart", return_value="sample chart"):
+            StockCrypto.render_live_frame(
+                {"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"},
+                {"price": 100.0, "change_pct": 0.01}, 0, console,
+                interactive=False, history=[98.0, 99.0, 100.0],
+            )
+        self.assertIn("PRICE HISTORY", output.getvalue())
+        self.assertIn("sample chart", output.getvalue())
+
+    def test_alternate_screen_is_entered_and_restored(self):
+        class TTY(io.StringIO):
+            def isatty(self):
+                return True
+        output = TTY()
+        with patch("sys.stdin", TTY()), patch("sys.stdout", output), patch("stockcrypto.app._ALT_SCREEN_ACTIVE", False):
+            with stockcrypto.app._alternate_screen():
+                output.write("interactive view")
+        self.assertIn("\\x1b[?1049h", output.getvalue())
+        self.assertIn("\\x1b[?1049l", output.getvalue())
+        self.assertLess(output.getvalue().index("\\x1b[?1049h"), output.getvalue().index("interactive view"))
 
 
 class StorageTests(unittest.TestCase):
