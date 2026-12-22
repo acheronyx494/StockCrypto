@@ -1,0 +1,98 @@
+# Changelog
+
+All notable changes to StockCrypto are listed here. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [1.2.0] — 2026-12-21
+
+A big feature drop: alerts, a daily digest, portfolio history, CSV import/export,
+market status, faster and sturdier fetching, and USD conversion for non-US stocks.
+
+### Added
+
+- **Daily digest** — `--digest`, `--json --digest`, and a **Daily digest** item on the
+  main menu. Fetches quotes once for the deduplicated union of your watchlist,
+  paper portfolio and active alerts, then shows the watchlist table, portfolio
+  totals with each holding, active/triggered alerts, the biggest gainer and loser
+  among your assets, and the disclaimer.
+- **Price alerts** — save alerts for an asset to fire when the price goes `above`
+  or `below` a target, or when today's move is `up` or `down` by a percentage.
+  - CLI: `--alert AAPL above 200`, `--alert bitcoin down 5`, `--alert list`,
+    `--alert check`, `--alert remove N` (also `--json --alert list|check`).
+  - Interactive **Price alerts** menu under `More...`, plus a **Set price alert**
+    action after every report.
+  - Alerts are checked automatically when you open Watchlist, Portfolio or Digest;
+    newly triggered alerts show in a yellow banner and never fire twice.
+- **Portfolio value history** — one snapshot is saved per day when you view your
+  paper portfolio or digest (kept for 366 days). With 2+ days of history the
+  portfolio view draws a cyan sparkline with the day count and % change.
+- **CSV import / export** for the watchlist and paper portfolio:
+  - CLI: `--export-watchlist FILE`, `--import-watchlist FILE`,
+    `--export-portfolio FILE`, `--import-portfolio FILE` (with `--json` variants).
+  - Watchlist CSV columns: `kind,id,name,symbol`.
+  - Portfolio CSV columns: `kind,id,name,symbol,qty,avg_cost`.
+  - Imports merge into existing data: duplicate watchlist rows are skipped,
+    existing holdings are updated, malformed rows are skipped and counted.
+  - Export CSV / Import CSV actions in the Watchlist and Portfolio menus.
+- **Market status** — the main menu title, report headers and market overview show
+  whether the US stock market is open, closed, pre-market or after-hours
+  (weekdays 9:30–16:00 ET, with daylight-saving handled).
+- **USD conversion** — non-USD stocks show a rough `≈ $… USD` line in the report
+  and `price_usd` in JSON, using a cached hourly Yahoo Finance FX rate. Pence
+  (`GBp`/`GBX`) is handled as 1/100 of GBP.
+- **Year-to-date return** in Compare (table row and `returns.ytd` in JSON).
+- **Compare loads both assets in parallel**; watchlist, portfolio and digest stock
+  quotes are fetched concurrently.
+- **`--portfolio`** CLI flag to print the paper portfolio summary without entering
+  the menu, plus `--json --portfolio`.
+- **`CONTRIBUTING.md`** and a GitHub Actions workflow that runs the offline test
+  suite on Windows, macOS and Linux.
+
+### Changed
+
+- HTTP requests now retry up to 3 times with exponential backoff on connection
+  errors, 5xx responses and 429s, honouring `Retry-After` (capped at 5 s).
+- `data.json` now also stores `alerts` and `portfolio_history`. Missing fields are
+  filled in silently; malformed alerts or history entries are cleaned up with a
+  `data.json.bak` backup first.
+- The offline test suite grew from ~200 to 350+ checks covering every 1.2.0
+  feature.
+
+## [1.1.0] — 2026-12-21
+
+### Added
+
+- `--json` output for assets, `--compare` and `--overview` (single JSON document on
+  stdout, errors on stderr with a non-zero exit).
+- `--offline` is enforced centrally, so no code path touches the network.
+- Windows launcher `StockCrypto.cmd`, PowerShell installer `install.ps1`, and
+  `.gitattributes` language pins so the repo shows Python, Shell, PowerShell and
+  Batchfile.
+- Full stock history is now exported and cached safely; cache files are pruned
+  after 30 days and capped at 200 files.
+- `data.json` migration backs up legacy/damaged files to `data.json.bak`.
+- Stock history uses adjusted closes so splits and dividends don't distort returns.
+- Crypto news comes from Google News RSS with a junk-title filter (no API key).
+- README colour-support note and launcher fixes.
+
+### Fixed
+
+- Fixes for all 16 open issues from the 1.0.0 milestone (offline guards, period
+  returns, short-history handling, cache hygiene, input edge cases and more).
+- `install.sh` no longer fails under `set -u` when `~/.local/bin` is already on
+  `PATH`.
+
+## [1.0.0] — 2026-12-21
+
+### Added
+
+- Initial release: single-file terminal app `StockCrypto.py` with Ollama-style
+  inline menus, crypto (CoinGecko) and stock (yfinance/Yahoo/Stooq) reports,
+  technicals, risk, fundamentals, news, braille charts, Monte Carlo range,
+  market overview, Compare, Watchlist, paper Portfolio, live ticker, glossary,
+  TXT/HTML/CSV exports, offline cache and recent lookups.
+- Windows/macOS/Linux launchers and installers.
+
+[1.2.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.0
+[1.1.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.1.0
+[1.0.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.0.0

@@ -12,7 +12,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 - One Python file `StockCrypto.py` plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
 - Ollama-style TUI menus (visual grammar taken from Ollama's bubbletea/lipgloss code).
 - Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range, plain-English verdict.
-- Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Compare, Watchlist, Paper portfolio, Live ticker, Glossary, HTML/CSV/TXT export, offline cache, recent lookups.
+- Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
 - Live data with no API keys: CoinGecko (crypto), yfinance/Yahoo Finance (stocks, indices, news, fundamentals), Stooq fallback, alternative.me Fear & Greed.
 - NumPy + pandas + SciPy for all analysis.
 
@@ -46,8 +46,8 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 - `install.ps1` / `install.sh` — create `.venv`, install dependencies, add `StockCrypto` to PATH.
 - `reports/` — saved `.txt`, `.html`, `-history.csv`.
 - `cache/` — cached raw JSON per asset (offline fallback, TTL 10 min; files unused for 30 days are pruned, max 200 files).
-- `data.json` — watchlist, portfolio holdings, recent lookups; a damaged or legacy file is backed up to `data.json.bak` before cleanup.
-- CLI flags: `--version`, `--help`, direct lookup `StockCrypto AAPL` / `StockCrypto bitcoin`, `--compare A B`, `--overview`, `--live ASSET [--interval SECONDS]`, `--offline`, `--no-color`, `--json`.
+- `data.json` — watchlist, paper portfolio holdings, recent lookups, price alerts (`alerts`) and daily portfolio value snapshots (`portfolio_history`, kept for 366 days); a damaged or legacy file is backed up to `data.json.bak` before cleanup. Missing new fields are filled in silently without a backup.
+- CLI flags: `--version`, `--help`, direct lookup `StockCrypto AAPL` / `StockCrypto bitcoin`, `--compare A B`, `--overview`, `--digest`, `--portfolio`, `--alert ...`, `--export-watchlist FILE`, `--import-watchlist FILE`, `--export-portfolio FILE`, `--import-portfolio FILE`, `--live ASSET [--interval SECONDS]`, `--offline`, `--no-color`, `--json`.
 
 ## Menu system (custom ANSI TUI, pure stdlib)
 
@@ -68,15 +68,17 @@ Visual grammar copied from Ollama's `cmd/tui/tui.go` + `selector.go`:
 
 ## Menus & flows
 
-### Main menu — title `StockCrypto 1.1.0`
+### Main menu — title `StockCrypto 1.2.0  ·  US market <open|closed|pre-market|after-hours>`
 
 ```
-StockCrypto 1.1.0
+StockCrypto 1.2.0  ·  US market open
 
   Crypto
     Look up a coin — price, trend, risk and plain-English summary
   Stock
     Look up a company — price, fundamentals and plain-English summary
+  Daily digest
+    Your watchlist, portfolio, alerts and movers in one screen
   Market overview
     Crypto market, fear & greed, movers and the big stock indexes
   Compare
@@ -86,10 +88,10 @@ StockCrypto 1.1.0
   Portfolio
     Your pretend holdings — total value, profit/loss, allocation
 ▸ More...
-    Show extra tools — live ticker, glossary, about
+    Show extra tools — price alerts, live ticker, glossary, about
 ```
 
-Cursor on `More...` expands inline to: `Live ticker`, `Glossary`, `About & disclaimer`.
+Cursor on `More...` expands inline to: `Price alerts`, `Live ticker`, `Glossary`, `About & disclaimer`.
 
 ### Asset picker — `Select crypto to look up:` / `Select stock to look up:` + `Type to filter...`
 
@@ -119,7 +121,7 @@ Rich-rendered terminal report (green up / red down / neutral grey, rounded panel
 
 ### After-report menu — `What next?`
 
-`Look up another` · `Compare with this asset` · `Live ticker` · `Add to watchlist` / `Remove from watchlist` (toggle label) · `Add to portfolio` · `Save report (.txt)` · `Save HTML report` · `Save history CSV` · `Quit`.
+`Look up another` · `Compare with this asset` · `Live ticker` · `Add to watchlist` / `Remove from watchlist` (toggle label) · `Add to portfolio` · `Set price alert` · `Save report (.txt)` · `Save HTML report` · `Save history CSV` · `Quit`.
 
 - **Save .txt** — plain text (ANSI stripped) → `reports\<slug>-YYYY-MM-DD.txt`, prints path.
 - **Save HTML** — self-contained dark HTML with inline SVG price chart + all stats + news + summary → `reports\<slug>-YYYY-MM-DD.html` (file only; nothing is opened in a browser).
@@ -142,18 +144,58 @@ One screen:
 
 ### Compare
 
-Pick A, pick B (any mix) → two-line normalized 1-year performance chart (plotext), table of 30d/90d/1y returns, volatility, max drawdown, RSI, correlation of daily returns (NumPy), plain-English verdict. Then: Compare again / Back.
+Pick A, pick B (any mix) → the two assets load in parallel (`ThreadPoolExecutor`), then a two-line normalized 1-year performance chart (plotext), table of 7d/30d/90d/1y + year-to-date returns, volatility, max drawdown, RSI, correlation of daily returns (NumPy), plain-English verdict. Then: Compare again / Back.
 
 ### Watchlist
 
-- Saved assets with live price + today's % (one CoinGecko markets call for all crypto ids + yfinance batch for stocks).
-- Enter opens full report; `D` removes; `A` adds via picker; Esc back. Friendly empty state.
+- Saved assets with live price + today's % (one CoinGecko markets call for all crypto ids + parallel per-stock quote fetches).
+- Active price alerts are checked against the fetched quotes; triggered alerts appear in a yellow banner. Ends with the disclaimer.
+- Enter opens full report; `a` adds via picker; `d` removes; Export CSV / Import CSV actions; Esc back. Friendly empty state.
 
 ### Portfolio (paper holdings)
 
-- `data.json` holds `{asset_key: {qty, avg_cost}}`.
+- `data.json` holds `{asset_key: {qty, avg_cost, name, symbol}}`.
 - Table: asset, qty, avg cost, price now, value, weight %, P/L $ and %, today %. Totals row + allocation bar.
-- Actions: `A` add/update holding (pick asset → enter quantity → enter average cost, Enter = today's price), `D` remove, Enter view report, Esc back.
+- `compute_portfolio()` fetches quotes, builds the math, records one value snapshot per day in `portfolio_history` and returns the quote map so alerts are checked in the same pass.
+- **Value history** — once there are 2+ days of snapshots, a cyan sparkline with day count and % change is shown under the table (366-day cap).
+- Actions: `a` add/update holding (pick asset → enter quantity → enter average cost, Enter = today's price), `d` remove, Export CSV / Import CSV, Enter view report, Esc back. `--portfolio` prints the summary non-interactively; `--json --portfolio` returns the math + history.
+
+### Daily digest
+
+`--digest` (or the main menu's Daily digest) fetches quotes once for the deduplicated union of watchlist, portfolio and alert assets, then shows on one screen:
+
+1. Header panel with timestamp and market status.
+2. Triggered-alert banner (if any).
+3. **WATCHLIST** table — asset, price, today's %.
+4. **PAPER PORTFOLIO** — totals line (value, cost, P/L, today), each holding, history sparkline.
+5. **ALERTS** — active alerts (up to 8, then `... and N more`) and previously triggered alerts (up to 5, marked ✓ with their trigger time).
+6. **WHAT MOVED TODAY** — biggest gainer and loser among your assets.
+7. Disclaimer.
+
+`build_digest(record=True)` returns the data (also used by `--json --digest`) and records the daily portfolio snapshot.
+
+### Price alerts
+
+- Stored in `data.json` as `{kind, id, name, symbol, direction, threshold, created_at, triggered_at}`.
+- Directions: `above` / `below` (price target in USD) and `up` / `down` (today's % move).
+- `check_alerts(quote_map=None)` fetches quotes for active alerts when no map is supplied, marks newly triggered alerts with `triggered_at` (so they don't fire twice), saves, and returns the newly triggered list.
+- Checked automatically by Watchlist, Portfolio and Digest, and on demand with `--alert check`. Managed from the Price alerts menu (More...) or `--alert AAPL above 200`, `--alert list`, `--alert remove N`.
+- Malformed/duplicate alert entries are cleaned on load (with a `data.json.bak` backup).
+
+### Market status
+
+`market_status(now=None)` converts to US Eastern (EST/EDT via `timezone(timedelta(hours=-5/-4))` with US DST rules) and returns `label` (`open`, `pre-market`, `after-hours`, `closed`), `short` (`US market <label>`), `detail` (e.g. `US market open · closes 4:00 PM ET`) and `et_time`. Shown in the main menu title, report header sub-line and overview panel.
+
+### Currency conversion
+
+Non-USD stocks show a rough `≈ $… USD` line in the report and `price_usd` in JSON. `convert_to_usd(amount, currency)` uses a cached (1 hour TTL) Yahoo Finance `{CUR}USD=X` rate, handles GBp/GBX as 1/100 GBP, skips conversion for USD-pegged currencies, and reads the cache when `--offline`. Unknown currencies return `None` and the line is omitted.
+
+### CSV import / export
+
+- Watchlist CSV: `kind,id,name,symbol`. Portfolio CSV: `kind,id,name,symbol,qty,avg_cost`.
+- `export_watchlist_csv` / `export_portfolio_csv` write UTF-8 CSV (parent dirs created) and return `(path, count)`.
+- `import_watchlist_csv` merges, skipping duplicates and malformed rows; `import_portfolio_csv` merges, updating existing holdings and skipping rows with bad kind/qty/avg_cost. Both return counts and save only when something changed.
+- Available from the Watchlist/Portfolio menus and as `--export-watchlist`, `--import-watchlist`, `--export-portfolio`, `--import-portfolio` (with `--json` variants).
 
 ### Glossary
 
@@ -165,7 +207,7 @@ Version, data sources, "not financial advice", author line.
 
 ## Data layer
 
-All HTTP via `requests` (15 s timeout, UA header, retry once on 429/5xx with short sleep). Raw responses cached to `cache/<type>_<slug>.json` with timestamp (TTL 10 min; stale used with banner when offline). Cache files refresh their mtime on a hit, unused files older than 30 days are removed, and the cache is capped at 200 files. `OFFLINE` is enforced in the HTTP helpers, so `--offline` never touches the network. Stock history uses adjusted closes (`Adj Close` / chart `adjclose`); latest price and previous close stay raw.
+All HTTP via `requests` (15 s timeout, UA header). `_get_json` retries up to 3 attempts with exponential backoff (`0.7 * 2**attempt` seconds) on connection errors, 5xx and 429, honouring `Retry-After` (capped at 5 s) before raising `RateLimited`. Stock quotes in Watchlist/Portfolio/Digest run in parallel via `ThreadPoolExecutor`, and Compare loads both assets in parallel (`fetch_assets_parallel`). Raw responses cached to `cache/<type>_<slug>.json` with timestamp (TTL 10 min; stale used with banner when offline). Cache files refresh their mtime on a hit, unused files older than 30 days are removed, and the cache is capped at 200 files. `OFFLINE` is enforced in the HTTP helpers, so `--offline` never touches the network. Stock history uses adjusted closes (`Adj Close` / chart `adjclose`); latest price and previous close stay raw. FX rates use the same cache (`fx_<PAIR>`, 1 hour TTL).
 
 ### Crypto — CoinGecko (all verified reachable)
 
@@ -209,7 +251,7 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 ## Error handling
 
 - No internet / timeout → friendly message + Retry / Back / Quit, or cached-data banner.
-- Rate limited (429) → one retry after 1.5 s, then friendly message.
+- Rate limited (429) → up to 3 attempts with backoff (honouring `Retry-After`), then friendly message.
 - Unknown symbol → "Couldn't find 'XYZ' — check the spelling or pick from the list."
 - Ctrl+C anywhere → clean exit, cursor and screen restored (try/finally).
 - Missing optional data (news, P/E, beta) → section omitted or `n/a`; never crashes.
@@ -217,7 +259,9 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 ## Verification
 
 - `pip install numpy pandas scipy rich plotext==5.3.2 yfinance requests` succeeds on Python 3.15.3.
-- `--json` output: `StockCrypto --json AAPL`, `--json --compare A B`, `--json --overview` print a single JSON document (no ANSI) to stdout; errors go to stderr with a non-zero exit code.
+- `--json` output: `StockCrypto --json AAPL`, `--json --compare A B`, `--json --overview`, `--json --digest`, `--json --portfolio`, `--json --alert list/check`, `--json --export-watchlist/--export-portfolio FILE` print a single JSON document (no ANSI) to stdout; errors go to stderr with a non-zero exit code.
+- 1.2.0 CLI: `--digest`, `--portfolio`, `--alert AAPL above 200` / `list` / `check` / `remove N`, CSV export/import round-trip; alert/digest/portfolio views all end with the disclaimer.
+- Offline suite `python tests/test_offline.py` (350+ checks) passes without network; CI runs it on Windows, macOS and Linux.
 - Direct mode: `StockCrypto AAPL`, `StockCrypto TSLA`, `StockCrypto bitcoin`, `StockCrypto ethereum`, `StockCrypto PLTR`, typed coin name "dogwifhat" — complete reports.
 - Market overview, Compare (AAPL vs bitcoin), Watchlist add/list/remove, Portfolio add/list/remove, Live ticker (one refresh cycle), Glossary, About, Save .txt + .html + .csv.
 - Menu render states: sections, cursor bar, filter, no-match row, scroll overflow, More... expansion, empty states.

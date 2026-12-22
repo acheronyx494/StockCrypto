@@ -5,6 +5,8 @@ cache/
 reports/
 data.json
 data.json.bak
+watchlist.csv
+portfolio.csv
 .venv/
 
 # Build / packaging
