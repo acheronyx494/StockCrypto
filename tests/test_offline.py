@@ -6,8 +6,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import types
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -724,15 +726,621 @@ finally:
     sc.fetch_overview = _orig_fetch_overview
     sc.OFFLINE = False
 
+# ---------------------------------------------------------------------------
+# Tests for 1.2.0 features (all offline / monkeypatched)
+# ---------------------------------------------------------------------------
+print("== 1.2.0 version & help ==")
+check("version is 1.2.0", sc.VERSION == "1.2.0", sc.VERSION)
+_help = sc.build_parser().format_help()
+for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
+    check(f"help lists {_flag}", _flag in _help)
+
+print("== market status ==")
+_ms_open = sc.market_status(datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc))   # Mon 10:00 EST
+check("market open weekday", _ms_open["label"] == "open" and "closes 4:00 PM ET" in _ms_open["detail"], _ms_open)
+check("market short label", _ms_open["short"] == "US market open", _ms_open)
+_ms_pre = sc.market_status(datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc))    # Mon 08:00 EST
+check("market pre-market", _ms_pre["label"] == "pre-market", _ms_pre)
+_ms_after = sc.market_status(datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc))  # Mon 17:00 EST
+check("market after-hours", _ms_after["label"] == "after-hours", _ms_after)
+_ms_early = sc.market_status(datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc))    # Mon 03:00 EST
+check("market closed early", _ms_early["label"] == "closed" and "opens today" in _ms_early["detail"], _ms_early)
+_ms_sat = sc.market_status(datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc))
+check("market closed weekend", _ms_sat["label"] == "closed" and "opens Monday" in _ms_sat["detail"], _ms_sat)
+_ms_dst = sc.market_status(datetime(2026, 7, 15, 13, 30, tzinfo=timezone.utc))    # Wed 09:30 EDT
+check("market DST open at 9:30 ET", _ms_dst["label"] == "open", _ms_dst)
+_ms_dst_pre = sc.market_status(datetime(2026, 7, 15, 13, 0, tzinfo=timezone.utc))  # Wed 09:00 EDT
+check("market DST pre-market at 9:00 ET", _ms_dst_pre["label"] == "pre-market", _ms_dst_pre)
+_ms_win = sc.market_status(datetime(2026, 1, 15, 14, 30, tzinfo=timezone.utc))     # Thu 09:30 EST
+check("market winter open at 9:30 ET", _ms_win["label"] == "open", _ms_win)
+check("market et_time label", _ms_win["et_time"] == "09:30 ET", _ms_win)
+
+_orig_menu_cls_main = sc.Menu
+_main_captured = {}
+class _StubMainMenu:
+    def __init__(self, title, items, **kw):
+        _main_captured["title"] = title
+        _main_captured["items"] = items
+        _main_captured["kw"] = kw
+    def run(self):
+        return None
+sc.Menu = _StubMainMenu
+try:
+    sc.main_menu()
+finally:
+    sc.Menu = _orig_menu_cls_main
+_base_vals = [i.value for i in _main_captured["items"]]
+_exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
+check("main menu title has version + market", "StockCrypto 1.2.0" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu has daily digest", "digest" in _base_vals, _base_vals)
+check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
+
+print("== _get_json retry/backoff ==")
+_orig_get_retry, _orig_sleep = sc.requests.get, sc.time.sleep
+class _RetryResp:
+    def __init__(self, code, payload=None, headers=None):
+        self.status_code = code
+        self._payload = payload if payload is not None else {"ok": True}
+        self.headers = headers or {}
+    def json(self):
+        return self._payload
+_sleeps = []
+sc.time.sleep = lambda s: _sleeps.append(s)
+try:
+    calls = {"n": 0}
+    def _flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return _RetryResp(503)
+        return _RetryResp(200, {"hello": "world"})
+    sc.requests.get = _flaky
+    check("retry 5xx eventually succeeds", sc._get_json("https://example.com") == {"hello": "world"} and calls["n"] == 3, calls)
+    check("retry slept with backoff", len(_sleeps) == 2 and _sleeps[0] < _sleeps[1], _sleeps)
+    _sleeps.clear()
+    calls2 = {"n": 0}
+    def _always_429(*a, **kw):
+        calls2["n"] += 1
+        return _RetryResp(429, headers={"Retry-After": "2"})
+    sc.requests.get = _always_429
+    try:
+        sc._get_json("https://example.com")
+        check("429 always raises RateLimited", False, "no error")
+    except sc.RateLimited:
+        check("429 always raises RateLimited", calls2["n"] == 3 and _sleeps[:1] == [2.0], (calls2, _sleeps))
+    calls3 = {"n": 0}
+    def _not_found(*a, **kw):
+        calls3["n"] += 1
+        return _RetryResp(404)
+    sc.requests.get = _not_found
+    try:
+        sc._get_json("https://example.com")
+        check("404 raises UnknownAsset", False, "no error")
+    except sc.UnknownAsset:
+        check("404 raises UnknownAsset no retry", calls3["n"] == 1, calls3)
+    calls4 = {"n": 0}
+    def _conn_err(*a, **kw):
+        calls4["n"] += 1
+        raise sc.requests.ConnectionError("boom")
+    sc.requests.get = _conn_err
+    try:
+        sc._get_json("https://example.com")
+        check("connection error raises NetworkError", False, "no error")
+    except sc.NetworkError:
+        check("connection error retries 3 times", calls4["n"] == 3, calls4)
+finally:
+    sc.requests.get = _orig_get_retry
+    sc.time.sleep = _orig_sleep
+
+print("== parallel fetch_quotes & fetch_assets_parallel ==")
+_orig_stock_entry, _orig_crypto_quotes, _orig_load_asset = sc._stock_quote_entry, sc._crypto_quotes, sc.load_asset
+_par_lock = threading.Lock()
+_par_active = {"n": 0, "max": 0}
+def _par_stock_entry(spec):
+    with _par_lock:
+        _par_active["n"] += 1
+        _par_active["max"] = max(_par_active["max"], _par_active["n"])
+    time.sleep(0.12)
+    with _par_lock:
+        _par_active["n"] -= 1
+    if spec["id"] == "BAD":
+        raise sc.NetworkError("nope")
+    price = {"AAA": 10.0, "BBB": 20.0, "CCC": 30.0}.get(spec["id"], 1.0)
+    return {"spec": spec, "ok": True, "price": price, "change_pct": 0.01, "name": spec.get("name") or spec["id"]}
+def _par_crypto(ids):
+    with _par_lock:
+        _par_active["n"] += 1
+        _par_active["max"] = max(_par_active["max"], _par_active["n"])
+    time.sleep(0.12)
+    with _par_lock:
+        _par_active["n"] -= 1
+    return {"bitcoin": {"price": 50000.0, "change_pct": 0.02, "name": "Bitcoin"}}
+try:
+    sc._stock_quote_entry = _par_stock_entry
+    sc._crypto_quotes = _par_crypto
+    _specs_par = [
+        {"kind": "stock", "id": "AAA", "name": "Alpha", "symbol": "AAA"},
+        {"kind": "crypto", "id": "bitcoin", "name": "Bitcoin", "symbol": "BTC"},
+        {"kind": "stock", "id": "BBB", "name": "Beta", "symbol": "BBB"},
+        {"kind": "stock", "id": "CCC", "name": "Gamma", "symbol": "CCC"},
+    ]
+    _t0 = time.time()
+    _qres = sc.fetch_quotes(_specs_par)
+    _elapsed = time.time() - _t0
+    check("fetch_quotes keeps order + crypto", [q["spec"]["id"] for q in _qres] == ["AAA", "bitcoin", "BBB", "CCC"] and _qres[1]["ok"] and _qres[1]["price"] == 50000.0, _qres)
+    check("fetch_quotes runs in parallel", _par_active["max"] >= 2 and _elapsed < 0.5, (_par_active, _elapsed))
+    _specs_par2 = _specs_par + [{"kind": "stock", "id": "BAD", "name": "Bad", "symbol": "BAD"}]
+    _qres2 = sc.fetch_quotes(_specs_par2)
+    check("fetch_quotes isolates failures", [q["ok"] for q in _qres2] == [True, True, True, True, False] and _qres2[4]["price"] is None, _qres2)
+    check("fetch_quotes empty", sc.fetch_quotes([]) == [])
+
+    _load_calls = []
+    def _par_load(spec, force=False):
+        _load_calls.append(spec["id"])
+        time.sleep(0.05)
+        if spec["id"] == "BAD":
+            raise sc.UnknownAsset("bad")
+        return {"id": spec["id"], "spec": spec}
+    sc.load_asset = _par_load
+    _loaded = sc.fetch_assets_parallel([{"kind": "stock", "id": "X"}, {"kind": "stock", "id": "Y"}])
+    check("fetch_assets_parallel preserves order", [a["id"] for a in _loaded] == ["X", "Y"] and sorted(_load_calls) == ["X", "Y"], _loaded)
+    try:
+        sc.fetch_assets_parallel([{"kind": "stock", "id": "X"}, {"kind": "stock", "id": "BAD"}, {"kind": "stock", "id": "Y"}])
+        check("fetch_assets_parallel raises first error", False, "no error")
+    except sc.UnknownAsset:
+        check("fetch_assets_parallel raises first error", True)
+    check("fetch_assets_parallel empty", sc.fetch_assets_parallel([]) == [])
+finally:
+    sc._stock_quote_entry, sc._crypto_quotes, sc.load_asset = _orig_stock_entry, _orig_crypto_quotes, _orig_load_asset
+
+print("== YTD return & compare ==")
+_idx_ytd = pd.to_datetime(["2025-12-30", "2025-12-31", "2026-01-02", "2026-06-01", "2026-12-21"])
+_ser_ytd = pd.Series([90.0, 95.0, 100.0, 110.0, 125.0], index=_idx_ytd)
+check("ytd_return from first trading day", abs(sc.ytd_return(_ser_ytd) - 0.25) < 1e-9, sc.ytd_return(_ser_ytd))
+check("ytd_return explicit year", abs(sc.ytd_return(_ser_ytd, 2025) - (95.0 / 90.0 - 1.0)) < 1e-9)
+check("ytd_return single point None", sc.ytd_return(pd.Series([100.0], index=pd.to_datetime(["2026-12-21"]))) is None)
+check("ytd_return non-datetime None", sc.ytd_return(pd.Series([1.0, 2.0, 3.0])) is None)
+_ytd_a = make_asset(name="Alpha", symbol="ALP", prices=[float(x) for x in np.linspace(100, 150, 260)])
+_ytd_b = make_asset(name="Beta", symbol="BET", prices=[float(x) for x in np.linspace(100, 120, 260)])
+_ytd_res = sc.compare_assets(_ytd_a, _ytd_b)
+check("compare returns has ytd", "ytd" in _ytd_res["returns"] and _ytd_res["returns"]["ytd"][0] is not None, _ytd_res["returns"].keys())
+buf_ytd = io.StringIO()
+con_ytd = Console(file=buf_ytd, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+sc.render_compare(_ytd_a, _ytd_b, _ytd_res, con_ytd)
+check("compare render shows Year to date", "Year to date" in buf_ytd.getvalue())
+
+print("== currency conversion ==")
+_orig_cached_call_fx, _orig_chart_fx = sc._cached_call, sc._stock_yahoo_chart
+def _fake_chart_fx(ticker):
+    _rates = {"EURUSD=X": 1.25, "GBPUSD=X": 1.25, "JPYUSD=X": 0.0067}
+    if ticker in _rates:
+        return {"meta": {"price": _rates[ticker], "symbol": ticker}}
+    raise sc.UnknownAsset(ticker)
+def _fake_cached_call_fx(key, fetcher, ttl=600, force=False):
+    if key.startswith("fx_"):
+        return fetcher(), None
+    return _orig_cached_call_fx(key, fetcher, ttl=ttl, force=force)
+try:
+    sc._cached_call = _fake_cached_call_fx
+    sc._stock_yahoo_chart = _fake_chart_fx
+    check("USD passes through", sc.convert_to_usd(100.0, "USD") == 100.0)
+    check("EUR converts to USD", abs(sc.convert_to_usd(100.0, "EUR") - 125.0) < 1e-9)
+    check("GBp pence converts", abs(sc.convert_to_usd(100.0, "GBp") - 1.25) < 1e-9, sc.convert_to_usd(100.0, "GBp"))
+    check("JPY converts", abs(sc.convert_to_usd(10000.0, "JPY") - 67.0) < 1e-6)
+    check("unknown currency None", sc.convert_to_usd(100.0, "XYZ") is None and sc.convert_to_usd(100.0, "EURO") is None)
+    check("convert None amount None", sc.convert_to_usd(None, "EUR") is None)
+    _eur_asset = make_asset(name="Euro Corp", symbol="EURC")
+    _eur_asset["currency"] = "EUR"
+    _orig_df_fx = sc.DATA_FILE
+    with tempfile.TemporaryDirectory() as _td_fx:
+        sc.DATA_FILE = Path(_td_fx) / "data.json"
+        try:
+            buf_fx = io.StringIO()
+            con_fx = Console(file=buf_fx, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+            sc.render_report(_eur_asset, sc.analyze(_eur_asset, None), con_fx, show_chart=False)
+            check("report shows USD equivalent", "≈ $" in buf_fx.getvalue() and "USD" in buf_fx.getvalue(), buf_fx.getvalue()[:400])
+        finally:
+            sc.DATA_FILE = _orig_df_fx
+    _tmp_cache_fx = tempfile.TemporaryDirectory()
+    _old_cache_fx = sc.CACHE_DIR
+    sc.CACHE_DIR = Path(_tmp_cache_fx.name)
+    try:
+        sc._write_cache("fx_EURUSD", {"meta": {"price": 1.1}})
+        sc.OFFLINE = True
+        _orig_get_fx = sc.requests.get
+        sc.requests.get = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("network in offline fx"))
+        try:
+            check("offline FX uses cached rate", abs(sc.convert_to_usd(10.0, "EUR") - 11.0) < 1e-9, sc.convert_to_usd(10.0, "EUR"))
+            check("offline FX missing rate None", sc.convert_to_usd(10.0, "CAD") is None)
+        finally:
+            sc.requests.get = _orig_get_fx
+    finally:
+        sc.OFFLINE = False
+        sc.CACHE_DIR = _old_cache_fx
+        _tmp_cache_fx.cleanup()
+finally:
+    sc._cached_call, sc._stock_yahoo_chart = _orig_cached_call_fx, _orig_chart_fx
+
+# ---- alerts / digest / history / CSV all share a temp data file ----
+_orig_data_file_new = sc.DATA_FILE
+_td_new = tempfile.TemporaryDirectory()
+_td_new_path = Path(_td_new.name)
+sc.DATA_FILE = _td_new_path / "data.json"
+try:
+    print("== price alerts (core) ==")
+    check("describe above", sc.describe_alert({"name": "Apple", "symbol": "AAPL", "direction": "above", "threshold": 200.0}) == "Apple (AAPL) above $200.00")
+    check("describe below", sc.describe_alert({"name": "Bitcoin", "symbol": "BTC", "direction": "below", "threshold": 60000.0}) == "Bitcoin (BTC) below $60,000.00")
+    check("describe up", sc.describe_alert({"name": "Apple", "symbol": "AAPL", "direction": "up", "threshold": 5.0}) == "Apple (AAPL) up 5% today")
+    check("describe down", sc.describe_alert({"name": "Solana", "symbol": "SOL", "direction": "down", "threshold": 3.0}) == "Solana (SOL) down 3% today")
+    _a_above = {"kind": "stock", "id": "AAPL", "direction": "above", "threshold": 200.0}
+    _a_below = {"kind": "stock", "id": "AAPL", "direction": "below", "threshold": 150.0}
+    _a_up = {"kind": "stock", "id": "AAPL", "direction": "up", "threshold": 5.0}
+    _a_down = {"kind": "stock", "id": "AAPL", "direction": "down", "threshold": 3.0}
+    check("evaluate above", sc.evaluate_alert(_a_above, 200.0, 0.0) and not sc.evaluate_alert(_a_above, 199.99, 0.0) and not sc.evaluate_alert(_a_above, None, 0.0))
+    check("evaluate below", sc.evaluate_alert(_a_below, 150.0, 0.0) and not sc.evaluate_alert(_a_below, 150.01, 0.0))
+    check("evaluate up %", sc.evaluate_alert(_a_up, 100.0, 0.05) and not sc.evaluate_alert(_a_up, 100.0, 0.049))
+    check("evaluate down %", sc.evaluate_alert(_a_down, 100.0, -0.03) and not sc.evaluate_alert(_a_down, 100.0, 0.03))
+    check("triggered alert never refires", not sc.evaluate_alert({**_a_above, "triggered_at": "2026-12-21 10:00"}, 300.0, 0.0))
+
+    _after_items = []
+    class _StubMenuSave:
+        def __init__(self, title, items, **kw):
+            _after_items.extend(items)
+        def run(self):
+            return None
+    _orig_menu_save = sc.Menu
+    sc.Menu = _StubMenuSave
+    try:
+        _after_asset = make_asset(name="Apple", symbol="AAPL")
+        sc.flow_after_report(_after_asset, sc.analyze(_after_asset, None), con)
+    finally:
+        sc.Menu = _orig_menu_save
+    check("after-report menu has price alert", any(getattr(i, "value", None) == "alert" for i in _after_items), [getattr(i, "value", None) for i in _after_items])
+
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    try:
+        sc.add_alert({"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}, "sideways", 10)
+        check("add_alert rejects bad direction", False, "no error")
+    except ValueError:
+        check("add_alert rejects bad direction", True)
+    try:
+        sc.add_alert({"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}, "above", -5)
+        check("add_alert rejects negative threshold", False, "no error")
+    except ValueError:
+        check("add_alert rejects negative threshold", True)
+    _al1 = sc.add_alert({"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}, "above", 200.0)
+    _al2 = sc.add_alert({"kind": "crypto", "id": "bitcoin", "name": "Bitcoin", "symbol": "BTC"}, "down", 4.0)
+    _al3 = sc.add_alert({"kind": "crypto", "id": "ethereum", "name": "Ethereum", "symbol": "ETH"}, "up", 5.0)
+    check("alerts saved", len(sc.load_data()["alerts"]) == 3 and _al1["direction"] == "above" and _al2["threshold"] == 4.0)
+    _qmap_al = {
+        "stock:AAPL": {"spec": {"kind": "stock", "id": "AAPL"}, "ok": True, "price": 205.0, "change_pct": 0.01},
+        "crypto:bitcoin": {"spec": {"kind": "crypto", "id": "bitcoin"}, "ok": True, "price": 50000.0, "change_pct": -0.05},
+        "crypto:ethereum": {"spec": {"kind": "crypto", "id": "ethereum"}, "ok": True, "price": 3000.0, "change_pct": 0.01},
+    }
+    _trig1 = sc.check_alerts(_qmap_al)
+    check("check_alerts triggers matching", sorted(a["id"] for a in _trig1) == ["AAPL", "bitcoin"], _trig1)
+    _saved_al = sc.load_data()["alerts"]
+    check("triggered alerts persisted", all(a.get("triggered_at") for a in _saved_al if a["id"] in ("AAPL", "bitcoin")) and not _saved_al[2].get("triggered_at"), _saved_al)
+    check("check_alerts second pass no repeats", sc.check_alerts(_qmap_al) == [])
+    _removed_al = sc.remove_alert(3)
+    check("remove_alert removes by number", _removed_al is not None and _removed_al["id"] == "ethereum" and len(sc.load_data()["alerts"]) == 2)
+    check("remove_alert out of range None", sc.remove_alert(99) is None and sc.remove_alert(0) is None)
+
+    print("== alerts data cleaning ==")
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [], "portfolio": {}, "recent": [],
+        "alerts": [
+            "junk",
+            {"kind": "stock", "id": "AAPL", "direction": "above", "threshold": 200},
+            {"kind": "stock", "id": "AAPL", "direction": "above", "threshold": 200},
+            {"kind": "stock", "id": "AAPL", "direction": "sideways", "threshold": 200},
+            {"kind": "stock", "id": "AAPL", "direction": "below", "threshold": "nope"},
+        ],
+        "portfolio_history": {"2026-12-20": {"value": 1000, "cost": 900}, "bad-day": {"value": 1}, "2026-12-19": {"value": "x"}},
+    }), encoding="utf-8")
+    _clean = sc.load_data()
+    check("malformed alerts cleaned + deduped", len(_clean["alerts"]) == 1 and _clean["alerts"][0]["threshold"] == 200.0, _clean["alerts"])
+    check("malformed history cleaned", list(_clean["portfolio_history"]) == ["2026-12-20"], _clean["portfolio_history"])
+    check("alerts/history cleanup backs up", (_td_new_path / "data.json.bak").exists())
+    (_td_new_path / "data.json.bak").unlink()
+
+    print("== alerts CLI ==")
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "AAPL", "above", "200"])
+    check("cli --alert add stock", _rc == 0 and "Alert saved: Apple (AAPL) above $200.00" in _buf_o.getvalue() and sc.DISCLAIMER in _buf_o.getvalue(), (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "bitcoin", "down", "4%"])
+    check("cli --alert add crypto percent", _rc == 0 and "Bitcoin (BTC) down 4% today" in _buf_o.getvalue() and len(sc.load_data()["alerts"]) == 2, (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "AAPL", "sideways", "10"])
+    check("cli --alert bad direction exit 2", _rc == 2, _rc)
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "AAPL", "above", "abc"])
+    check("cli --alert bad number exit 2", _rc == 2, _rc)
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "list"])
+    check("cli --alert list", _rc == 0 and "Apple (AAPL) above $200.00" in _buf_o.getvalue() and "watching" in _buf_o.getvalue() and sc.DISCLAIMER in _buf_o.getvalue(), (_rc, _buf_o.getvalue()))
+
+    _orig_fetch_quotes_al = sc.fetch_quotes
+    def _fake_quotes_al(specs):
+        out = []
+        for s in specs:
+            if s["kind"] == "stock":
+                out.append({"spec": s, "ok": True, "price": 210.0, "change_pct": 0.01, "name": "Apple"})
+            else:
+                out.append({"spec": s, "ok": True, "price": 50000.0, "change_pct": -0.02, "name": "Bitcoin"})
+        return out
+    sc.fetch_quotes = _fake_quotes_al
+    try:
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--alert", "check"])
+        _txt_check = _buf_o.getvalue()
+        check("cli --alert check triggers", _rc == 0 and "PRICE ALERT" in _txt_check and "TRIGGERED" in _txt_check and sc.DISCLAIMER in _txt_check, (_rc, _txt_check[:400]))
+        check("cli --alert check persisted trigger", sc.load_data()["alerts"][0].get("triggered_at") is not None)
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--json", "--alert", "list"])
+        _j_al = json.loads(_buf_o.getvalue())
+        check("json alert list", _rc == 0 and len(_j_al["alerts"]) == 2 and _j_al["disclaimer"] == sc.DISCLAIMER, _j_al)
+    finally:
+        sc.fetch_quotes = _orig_fetch_quotes_al
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "remove", "2"])
+    check("cli --alert remove", _rc == 0 and len(sc.load_data()["alerts"]) == 1 and "Removed alert" in _buf_o.getvalue(), (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--alert", "remove", "9"])
+    check("cli --alert remove missing exit 1", _rc == 1, _rc)
+
+    print("== portfolio history ==")
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    check("snapshot rejects zero", sc.record_portfolio_snapshot(0, 0) is False and sc.record_portfolio_snapshot(None, 0) is False)
+    sc.record_portfolio_snapshot(1000.0, 900.0, date(2026, 12, 19))
+    sc.record_portfolio_snapshot(1100.0, 900.0, date(2026, 12, 20))
+    sc.record_portfolio_snapshot(1050.0, 900.0, date(2026, 12, 21))
+    _hist_saved = sc.load_data()["portfolio_history"]
+    _hstats = sc.portfolio_history_stats(_hist_saved)
+    check("history stats days/first/last", _hstats["days"] == 3 and _hstats["first_value"] == 1000.0 and _hstats["last_value"] == 1050.0, _hstats)
+    check("history stats change", abs(_hstats["change"] - 50.0) < 1e-9 and abs(_hstats["change_pct"] - 0.05) < 1e-9 and _hstats["points"] == [1000.0, 1100.0, 1050.0], _hstats)
+    check("history stats empty", sc.portfolio_history_stats({})["days"] == 0 and sc.portfolio_history_stats(None)["change"] is None)
+    _pm_hist = sc.portfolio_math([{"qty": 10, "avg_cost": 100.0, "price": 105.0, "change_pct": 0.01}])
+    _buf_ph = io.StringIO()
+    _con_ph = Console(file=_buf_ph, width=110, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+    sc.render_portfolio(_pm_hist, _con_ph, history=_hist_saved)
+    _txt_ph = _buf_ph.getvalue()
+    check("portfolio render shows value history", "Value history" in _txt_ph and "3 days" in _txt_ph and sc.DISCLAIMER in _txt_ph, _txt_ph[-400:])
+    _buf_ph2 = io.StringIO()
+    _con_ph2 = Console(file=_buf_ph2, width=110, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+    sc.render_portfolio(_pm_hist, _con_ph2)
+    check("portfolio render single day hides history", "Value history" not in _buf_ph2.getvalue() and sc.DISCLAIMER in _buf_ph2.getvalue())
+    # prune to 366 days
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    _start_day = date(2025, 1, 1)
+    for _i in range(370):
+        sc.record_portfolio_snapshot(100.0 + _i, 100.0, _start_day + timedelta(days=_i))
+    _hist_pruned = sc.load_data()["portfolio_history"]
+    check("history pruned to 366 days", len(_hist_pruned) == sc.PORTFOLIO_HISTORY_DAYS and "2025-01-01" not in _hist_pruned and "2026-01-05" in _hist_pruned, (len(_hist_pruned), min(_hist_pruned), max(_hist_pruned)))
+
+    print("== digest ==")
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [{"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}],
+        "portfolio": {
+            "stock:AAPL": {"qty": 2, "avg_cost": 100.0, "name": "Apple", "symbol": "AAPL"},
+            "crypto:bitcoin": {"qty": 0.1, "avg_cost": 40000.0, "name": "Bitcoin", "symbol": "BTC"},
+        },
+        "recent": [],
+        "alerts": [{"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL", "direction": "above", "threshold": 150.0, "created_at": "2026-12-20 10:00"}],
+    }), encoding="utf-8")
+    _orig_fetch_quotes_dg = sc.fetch_quotes
+    _dg_specs_seen = []
+    def _fake_quotes_dg(specs):
+        _dg_specs_seen.extend(spec_key for spec_key in (sc.spec_key(s) for s in specs))
+        out = []
+        for s in specs:
+            if s["kind"] == "stock" and s["id"] == "AAPL":
+                out.append({"spec": s, "ok": True, "price": 160.0, "change_pct": 0.02, "name": "Apple"})
+            elif s["kind"] == "crypto" and s["id"] == "bitcoin":
+                out.append({"spec": s, "ok": True, "price": 50000.0, "change_pct": 0.03, "name": "Bitcoin"})
+            else:
+                out.append({"spec": s, "ok": False, "price": None, "change_pct": None, "name": s.get("name")})
+        return out
+    sc.fetch_quotes = _fake_quotes_dg
+    try:
+        _dig = sc.build_digest()
+        check("digest dedupes specs", sorted(_dg_specs_seen) == ["crypto:bitcoin", "stock:AAPL"], _dg_specs_seen)
+        check("digest watchlist row", len(_dig["watchlist"]) == 1 and _dig["watchlist"][0]["price"] == 160.0 and _dig["watchlist"][0]["change_pct"] == 0.02, _dig["watchlist"])
+        check("digest portfolio totals", abs(_dig["portfolio"]["total_value"] - 5320.0) < 1e-6 and abs(_dig["portfolio"]["total_cost"] - 4200.0) < 1e-6, _dig["portfolio"]["total_value"])
+        check("digest triggered alert", len(_dig["alerts_triggered"]) == 1 and _dig["alerts_triggered"][0]["id"] == "AAPL" and _dig["alerts_active"] == [] and len(_dig["alerts_done"]) == 1, (_dig["alerts_triggered"], _dig.get("alerts_done")))
+        check("digest top gainer", _dig["top_gainer"] is not None and _dig["top_gainer"]["symbol"] == "BTC" and _dig["top_loser"] is None, (_dig["top_gainer"], _dig["top_loser"]))
+        check("digest records snapshot", _dig["history"].get(date.today().isoformat(), {}).get("value") == 5320.0, _dig["history"])
+        _buf_dg = io.StringIO()
+        _con_dg = Console(file=_buf_dg, width=110, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+        sc.render_digest(_dig, _con_dg)
+        _txt_dg = _buf_dg.getvalue()
+        for _h in ("Daily digest", "WATCHLIST", "PAPER PORTFOLIO", "ALERTS", "WHAT MOVED TODAY", "PRICE ALERT", "Biggest gainer", sc.DISCLAIMER):
+            check(f"digest render has {_h}", _h in _txt_dg)
+        _dig2 = sc.build_digest(record=False)
+        check("digest second run no repeat alert", _dig2["alerts_triggered"] == [] and _dig2["alerts_active"] == [] and len(_dig2["alerts_done"]) == 1, _dig2["alerts_triggered"])
+        _buf_dg2 = io.StringIO()
+        _con_dg2 = Console(file=_buf_dg2, width=110, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+        sc.render_digest(_dig2, _con_dg2)
+        check("digest shows previously triggered alert", "✓" in _buf_dg2.getvalue() and "triggered" in _buf_dg2.getvalue() and "No active price alerts" not in _buf_dg2.getvalue())
+
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--digest"])
+        check("cli --digest", _rc == 0 and "Daily digest" in _buf_o.getvalue() and "WATCHLIST" in _buf_o.getvalue() and sc.DISCLAIMER in _buf_o.getvalue(), (_rc, _buf_o.getvalue()[:300]))
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--json", "--digest"])
+        _j_dg = json.loads(_buf_o.getvalue())
+        check("json digest", _rc == 0 and "watchlist" in _j_dg and "portfolio" in _j_dg and "alerts_active" in _j_dg and _j_dg["disclaimer"] == sc.DISCLAIMER and "\x1b[" not in _buf_o.getvalue(), list(_j_dg.keys()))
+    finally:
+        sc.fetch_quotes = _orig_fetch_quotes_dg
+
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    sc.fetch_quotes = lambda specs: []
+    try:
+        _empty_dig = sc.build_digest(record=False)
+        _buf_ed = io.StringIO()
+        _con_ed = Console(file=_buf_ed, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+        sc.render_digest(_empty_dig, _con_ed)
+        _txt_ed = _buf_ed.getvalue()
+        check("empty digest friendly", "Nothing on your watchlist yet" in _txt_ed and "No pretend holdings yet" in _txt_ed and "No active price alerts" in _txt_ed and sc.DISCLAIMER in _txt_ed, _txt_ed[:500])
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--portfolio"])
+        check("cli --portfolio empty", _rc == 0 and "empty" in _buf_o.getvalue().lower() and sc.DISCLAIMER in _buf_o.getvalue(), (_rc, _buf_o.getvalue()))
+    finally:
+        sc.fetch_quotes = _orig_fetch_quotes_dg
+
+    print("== compute_portfolio + --portfolio ==")
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [],
+        "portfolio": {"stock:AAPL": {"qty": 2, "avg_cost": 100.0, "name": "Apple", "symbol": "AAPL"}},
+        "recent": [],
+    }), encoding="utf-8")
+    sc.fetch_quotes = lambda specs: [{"spec": s, "ok": True, "price": 150.0, "change_pct": 0.01, "name": "Apple"} for s in specs]
+    try:
+        _pm_c, _hist_c, _qmap_c = sc.compute_portfolio()
+        check("compute_portfolio totals", abs(_pm_c["total_value"] - 300.0) < 1e-9 and "stock:AAPL" in _qmap_c, _pm_c["total_value"])
+        check("compute_portfolio records history", _hist_c.get(date.today().isoformat(), {}).get("value") == 300.0, _hist_c)
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--portfolio"])
+        check("cli --portfolio renders", _rc == 0 and "Paper portfolio" in _buf_o.getvalue() and "$300.00" in _buf_o.getvalue() and sc.DISCLAIMER in _buf_o.getvalue(), (_rc, _buf_o.getvalue()[:400]))
+        _buf_o, _buf_e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+            _rc = sc.main(["--json", "--portfolio"])
+        _j_pf = json.loads(_buf_o.getvalue())
+        check("json portfolio", _rc == 0 and _j_pf["total_value"] == 300.0 and len(_j_pf["rows"]) == 1 and _j_pf["disclaimer"] == sc.DISCLAIMER, _j_pf)
+    finally:
+        sc.fetch_quotes = _orig_fetch_quotes_dg
+
+    print("== CSV import / export ==")
+    _csv_dir = _td_new_path / "csv"
+    _csv_dir.mkdir(exist_ok=True)
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [
+            {"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"},
+            {"kind": "crypto", "id": "bitcoin", "name": "Bitcoin", "symbol": "BTC"},
+        ],
+        "portfolio": {
+            "stock:AAPL": {"qty": 2.0, "avg_cost": 150.0, "name": "Apple", "symbol": "AAPL"},
+            "crypto:bitcoin": {"qty": 0.5, "avg_cost": 40000.0, "name": "Bitcoin", "symbol": "BTC"},
+        },
+        "recent": [],
+    }), encoding="utf-8")
+    _wl_csv = _csv_dir / "watchlist.csv"
+    _out_wl, _cnt_wl = sc.export_watchlist_csv(_wl_csv)
+    _wl_txt = _wl_csv.read_text(encoding="utf-8").splitlines()
+    check("watchlist export file + count", _out_wl == _wl_csv and _cnt_wl == 2 and _wl_txt[0] == "kind,id,name,symbol" and any("bitcoin" in ln for ln in _wl_txt), _wl_txt)
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    _added_wl, _skipped_wl = sc.import_watchlist_csv(_wl_csv)
+    check("watchlist import adds", _added_wl == 2 and _skipped_wl == 0 and len(sc.load_data()["watchlist"]) == 2, (_added_wl, _skipped_wl))
+    _added_wl2, _skipped_wl2 = sc.import_watchlist_csv(_wl_csv)
+    check("watchlist import skips duplicates", _added_wl2 == 0 and _skipped_wl2 == 2, (_added_wl2, _skipped_wl2))
+    _bad_wl_csv = _csv_dir / "bad_wl.csv"
+    _bad_wl_csv.write_text("name,price\nApple,100\n", encoding="utf-8")
+    try:
+        sc.import_watchlist_csv(_bad_wl_csv)
+        check("watchlist import rejects missing columns", False, "no error")
+    except ValueError:
+        check("watchlist import rejects missing columns", True)
+    _partial_wl_csv = _csv_dir / "partial_wl.csv"
+    _partial_wl_csv.write_text("kind,id,name,symbol\nstock,MSFT,Microsoft,MSFT\nweird,X,Bad,X\ncrypto,ethereum,,ETH\n", encoding="utf-8")
+    _added_p, _skipped_p = sc.import_watchlist_csv(_partial_wl_csv)
+    check("watchlist import skips malformed rows", _added_p == 2 and _skipped_p == 1 and len(sc.load_data()["watchlist"]) == 4, (_added_p, _skipped_p))
+
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [],
+        "portfolio": {
+            "stock:AAPL": {"qty": 2.0, "avg_cost": 150.0, "name": "Apple", "symbol": "AAPL"},
+            "crypto:bitcoin": {"qty": 0.5, "avg_cost": 40000.0, "name": "Bitcoin", "symbol": "BTC"},
+        },
+        "recent": [],
+    }), encoding="utf-8")
+    _pf_csv = _csv_dir / "portfolio.csv"
+    _out_pf, _cnt_pf = sc.export_portfolio_csv(_pf_csv)
+    _pf_txt = _pf_csv.read_text(encoding="utf-8").splitlines()
+    check("portfolio export file + count", _out_pf == _pf_csv and _cnt_pf == 2 and _pf_txt[0] == "kind,id,name,symbol,qty,avg_cost", _pf_txt)
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    _a_pf, _u_pf, _s_pf = sc.import_portfolio_csv(_pf_csv)
+    _pf_loaded = sc.load_data()["portfolio"]
+    check("portfolio import adds", (_a_pf, _u_pf, _s_pf) == (2, 0, 0) and _pf_loaded["stock:AAPL"]["qty"] == 2.0 and _pf_loaded["crypto:bitcoin"]["avg_cost"] == 40000.0, _pf_loaded)
+    _pf_csv2 = _csv_dir / "portfolio2.csv"
+    _pf_csv2.write_text("kind,id,name,symbol,qty,avg_cost\nstock,AAPL,Apple,AAPL,3,160\nstock,BAD,Bad,BAD,-1,10\ncrypto,bitcoin,Bitcoin,BTC,0.25,50000\n", encoding="utf-8")
+    _a2, _u2, _s2 = sc.import_portfolio_csv(_pf_csv2)
+    _pf_loaded2 = sc.load_data()["portfolio"]
+    check("portfolio import updates + skips", (_a2, _u2, _s2) == (0, 2, 1) and _pf_loaded2["stock:AAPL"]["qty"] == 3.0 and _pf_loaded2["crypto:bitcoin"]["qty"] == 0.25, (_a2, _u2, _s2, _pf_loaded2))
+    try:
+        sc.import_portfolio_csv(_bad_wl_csv)
+        check("portfolio import rejects missing columns", False, "no error")
+    except ValueError:
+        check("portfolio import rejects missing columns", True)
+    try:
+        sc.import_watchlist_csv(_csv_dir / "missing.csv")
+        check("import missing file raises", False, "no error")
+    except FileNotFoundError:
+        check("import missing file raises", True)
+
+    # CLI CSV round trip
+    sc.DATA_FILE.write_text(json.dumps({
+        "watchlist": [{"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}],
+        "portfolio": {"stock:AAPL": {"qty": 1.0, "avg_cost": 100.0, "name": "Apple", "symbol": "AAPL"}},
+        "recent": [],
+    }), encoding="utf-8")
+    _cli_wl_csv, _cli_pf_csv = _csv_dir / "cli_wl.csv", _csv_dir / "cli_pf.csv"
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--export-watchlist", str(_cli_wl_csv)])
+    check("cli --export-watchlist", _rc == 0 and "Exported 1 watchlist" in _buf_o.getvalue() and _cli_wl_csv.exists(), (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--export-portfolio", str(_cli_pf_csv)])
+    check("cli --export-portfolio", _rc == 0 and "Exported 1 holding" in _buf_o.getvalue() and _cli_pf_csv.exists(), (_rc, _buf_o.getvalue()))
+    sc.DATA_FILE.write_text(json.dumps({"watchlist": [], "portfolio": {}, "recent": []}), encoding="utf-8")
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--import-watchlist", str(_cli_wl_csv)])
+    check("cli --import-watchlist", _rc == 0 and "Imported 1 watchlist" in _buf_o.getvalue() and len(sc.load_data()["watchlist"]) == 1, (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--import-portfolio", str(_cli_pf_csv)])
+    check("cli --import-portfolio", _rc == 0 and "1 added" in _buf_o.getvalue() and "stock:AAPL" in sc.load_data()["portfolio"], (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--import-watchlist", str(_csv_dir / "missing.csv")])
+    check("cli import missing exit 1", _rc == 1 and "Couldn't import" in _buf_o.getvalue(), (_rc, _buf_o.getvalue()))
+    _buf_o, _buf_e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_buf_o), contextlib.redirect_stderr(_buf_e):
+        _rc = sc.main(["--json", "--export-watchlist", str(_csv_dir / "cli_wl.json.csv")])
+    _j_csv = json.loads(_buf_o.getvalue())
+    check("json export watchlist", _rc == 0 and _j_csv["exported"] == 1 and _j_csv["disclaimer"] == sc.DISCLAIMER, _j_csv)
+finally:
+    sc.DATA_FILE = _orig_data_file_new
+    _td_new.cleanup()
+
 print("== launcher files ==")
 _repo = Path(__file__).resolve().parent.parent
 _cmd_bytes = (_repo / "StockCrypto.cmd").read_bytes()
 check("StockCrypto.cmd has CRLF", b"\r\n" in _cmd_bytes and b"\n" not in _cmd_bytes.replace(b"\r\n", b""))
 check("StockCrypto.cmd tries py -3", b"py -3" in _cmd_bytes and b"python" in _cmd_bytes)
+check("StockCrypto.cmd asks for Python 3.12+", b"Python 3.12" in _cmd_bytes)
 check(".gitattributes exists", (_repo / ".gitattributes").exists())
 check("StockCrypto.sh exists", (_repo / "StockCrypto.sh").exists())
+check("StockCrypto.sh asks for Python 3.12+", "(3, 12)" in (_repo / "StockCrypto.sh").read_text(encoding="utf-8"))
 check("install.ps1 exists", (_repo / "install.ps1").exists())
+check("install.ps1 asks for Python 3.12+", "(3, 12)" in (_repo / "install.ps1").read_text(encoding="utf-8"))
 check("install.sh exists", (_repo / "install.sh").exists())
+check("install.sh asks for Python 3.12+", "(3, 12)" in (_repo / "install.sh").read_text(encoding="utf-8"))
 
 if _orig_data is None:
     _data_file.unlink(missing_ok=True)
