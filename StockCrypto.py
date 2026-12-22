@@ -897,85 +897,38 @@ from stockcrypto.catalog import (
 # ---------------------------------------------------------------------------
 from stockcrypto.errors import NetworkError, RateLimited, UnknownAsset
 
+from stockcrypto.cache import (
+    cache_age as _cache_age_impl,
+    cache_file as _cache_file_impl,
+    cache_timestamp as _cache_ts_impl,
+    prune_cache as _prune_cache_impl,
+    read_cache as _read_cache_impl,
+    write_cache as _write_cache_impl,
+)
+
+
 def _cache_file(key: str) -> Path:
-    return CACHE_DIR / f"{slugify(key)}.json"
+    return _cache_file_impl(CACHE_DIR, key, slugify)
 
 
 def _read_cache(key: str) -> Optional[dict]:
-    path = _cache_file(key)
-    if not path.exists():
-        return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(payload, dict) and "fetched_at" in payload and "data" in payload:
-            try:
-                os.utime(path, None)  # mark as recently used so cleanup keeps it
-            except OSError:
-                pass
-            return payload
-    except Exception:
-        pass
-    return None
+    return _read_cache_impl(CACHE_DIR, key, slugify)
 
 
 def _prune_cache() -> None:
-    """Remove cache files that haven't been used in a while and cap the total count."""
-    if not CACHE_DIR.exists():
-        return
-    now = time.time()
-    max_age = CACHE_MAX_AGE_DAYS * 86400
-    entries: list[tuple[float, Path]] = []
-    try:
-        files = list(CACHE_DIR.iterdir())
-    except OSError:
-        return
-    for path in files:
-        try:
-            if not path.is_file():
-                continue
-            mtime = path.stat().st_mtime
-            if path.suffix == ".tmp":
-                if now - mtime > 3600:
-                    path.unlink(missing_ok=True)
-                continue
-            if path.suffix != ".json":
-                continue
-            if now - mtime > max_age:
-                path.unlink(missing_ok=True)
-                continue
-            entries.append((mtime, path))
-        except OSError:
-            continue
-    if len(entries) > CACHE_MAX_FILES:
-        entries.sort(key=lambda item: item[0])
-        for _mtime, path in entries[: len(entries) - CACHE_MAX_FILES]:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+    _prune_cache_impl(CACHE_DIR, CACHE_MAX_AGE_DAYS, CACHE_MAX_FILES)
 
 
 def _write_cache(key: str, data: Any) -> None:
-    try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        payload = {"fetched_at": datetime.now(timezone.utc).isoformat(), "data": data}
-        tmp = _cache_file(key).with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_cache_file(key))
-        _prune_cache()
-    except Exception:
-        pass
+    _write_cache_impl(CACHE_DIR, key, data, slugify, CACHE_MAX_AGE_DAYS, CACHE_MAX_FILES)
 
 
 def _cache_age(payload: dict) -> float:
-    ts = parse_iso(payload.get("fetched_at"))
-    if ts is None:
-        return 1e12
-    return max(0.0, (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds())
+    return _cache_age_impl(payload, parse_iso)
 
 
 def _cache_ts(payload: dict) -> Optional[datetime]:
-    return parse_iso(payload.get("fetched_at"))
+    return _cache_ts_impl(payload, parse_iso)
 
 
 from stockcrypto.providers.http import get_json as _provider_get_json
