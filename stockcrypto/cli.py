@@ -6,7 +6,7 @@ from typing import Optional
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Delegate to the compatibility application while migration is in progress.
+    """Delegate to the package runtime through the legacy compatibility import.
 
     The import is intentionally lazy: it avoids importing the legacy module
     when tooling only needs package metadata or package-level utilities.
