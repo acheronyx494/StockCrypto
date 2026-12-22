@@ -3,7 +3,7 @@
 from pathlib import Path
 
 APP_NAME = "StockCrypto"
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
