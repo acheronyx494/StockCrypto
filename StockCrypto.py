@@ -191,23 +191,17 @@ def slugify(text: str) -> str:
     return text.strip("-") or "asset"
 
 
+from stockcrypto.storage import load_json as _load_json_file, save_json as _save_json_file
+
+
 def load_json(path: Path, default: Any) -> Any:
-    try:
-        if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    return default
+    """Compatibility wrapper for the package persistence helper."""
+    return _load_json_file(path, default)
 
 
 def save_json(path: Path, data: Any) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
+    """Compatibility wrapper for the package persistence helper."""
+    _save_json_file(path, data)
 
 
 def fmt_money(x: Optional[float], decimals: int = 2) -> str:
