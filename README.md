@@ -74,7 +74,7 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
   saved data and makes zero network requests. Old cache files are cleaned up
   automatically after 30 days (and the cache is capped at 200 files).
 - **Recent lookups** — your last few lookups appear at the top of the picker.
-- **Works on Windows, macOS and Linux** — same single script, with a launcher for
+- **Works on Windows, macOS and Linux** — a modular Python package with a launcher for
   each platform.
 
 ## Project layout
