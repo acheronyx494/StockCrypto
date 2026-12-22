@@ -3377,7 +3377,7 @@ def _clear_screen(console: Console) -> None:
         f = console.file
         if f is None or not hasattr(f, "isatty") or not f.isatty():
             return
-        f.write("\x1b[2J\x1b[H")
+        f.write("\x1b[3J\x1b[2J\x1b[H")
         f.flush()
     except Exception:
         pass
