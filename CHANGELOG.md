@@ -1,5 +1,12 @@
 ## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
 
+## [1.3.1] — Unreleased
+
+### Added
+
+- Live ticker price-history charts for stocks (5-minute intraday samples) and crypto (hourly samples over 24 hours). Each successful refresh extends the rolling chart; history failures do not stop live quotes.
+
+
 All notable changes to StockCrypto are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 

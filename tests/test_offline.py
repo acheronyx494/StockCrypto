@@ -332,16 +332,20 @@ check("resolve brk.b", sc.resolve_direct("brk.b")["id"] == "BRK-B", sc.resolve_d
 
 print("== live ticker non-interactive ==")
 _orig_fetch_live = sc.fetch_live
+_orig_fetch_live_history = sc.fetch_live_history
 sc.fetch_live = lambda spec: {"price": 123.45, "change_pct": 0.0234, "day_high": 125.0, "day_low": 119.0}
+sc.fetch_live_history = lambda spec: [120.0, 121.0, 122.0]
 buf6 = io.StringIO()
 con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 try:
     sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
 finally:
     sc.fetch_live = _orig_fetch_live
+    sc.fetch_live_history = _orig_fetch_live_history
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
+check("live ticker includes price history chart", "PRICE HISTORY" in lt, lt[-400:])
 check("interval label", sc._interval_label(60) == "every minute" and sc._interval_label(30) == "every 30s" and sc._interval_label(120) == "every 2 min")
 check("cli interval default 60", sc.build_parser().parse_args(["--live", "AAPL"]).interval == 60.0)
 check("cli interval override", sc.build_parser().parse_args(["--live", "AAPL", "--interval", "15"]).interval == 15.0)

@@ -999,6 +999,45 @@ def _cached_live_tick(spec: dict) -> Optional[dict]:
     }
 
 
+def fetch_live_history(spec: dict, limit: int = 120) -> list[float]:
+    """Fetch recent prices to seed the live ticker's rolling chart.
+
+    Stocks use intraday 5-minute candles; crypto uses hourly prices over 24 hours.
+    History is best-effort: a history outage must never prevent live quotes.
+    """
+    try:
+        max_points = max(2, min(500, int(limit)))
+        if spec.get("kind") == "crypto":
+            payload = _get_json(
+                f"{CG_BASE}/coins/{spec['id']}/market_chart",
+                {"vs_currency": "usd", "days": "1", "interval": "hourly"},
+            )
+            rows = payload.get("prices") if isinstance(payload, dict) else []
+            values = [
+                safe_float(row[1])
+                for row in (rows or [])
+                if isinstance(row, (list, tuple)) and len(row) > 1
+            ]
+        elif spec.get("kind") == "stock":
+            ticker = requests.utils.quote(str(spec["id"]), safe="=-.")
+            payload = _get_json(
+                YAHOO_CHART.format(ticker=ticker),
+                {"range": "1d", "interval": "5m", "events": "div,splits"},
+            )
+            result = ((payload.get("chart") or {}).get("result") or [None])[0] or {}
+            quotes = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
+            values = [safe_float(value) for value in (quotes.get("close") or [])]
+        else:
+            return []
+        return [
+            value for value in values
+            if value is not None and math.isfinite(value) and value > 0
+        ][-max_points:]
+    except Exception:
+        # Keep the live quote usable if the optional history endpoint fails.
+        return []
+
+
 def fetch_live(spec: dict) -> dict:
     """One fresh price tick for the live ticker. Returns price, change_pct, day_high/low."""
     if OFFLINE:
@@ -3820,6 +3859,7 @@ def render_live_frame(
     error: Optional[str] = None,
     interactive: bool = True,
     interval: float = 60.0,
+    history: Optional[list[float]] = None,
 ) -> None:
     price = safe_float(tick.get("price"))
     chg = safe_float(tick.get("change_pct"))
@@ -3853,6 +3893,19 @@ def render_live_frame(
         row.append(" ")
         row.append(fmt_price(hi), style="dim")
         console.print(row)
+    chart_values = (history or [])[-120:]
+    if len(chart_values) >= 2:
+        chart_title = "Recent price history · " + ("hourly · 24h" if spec.get("kind") == "crypto" else "5-minute · today")
+        chart = plot_chart(
+            chart_values,
+            width=max(30, min(console.width - 8, 72)),
+            height=8,
+            title=chart_title,
+        )
+        if chart:
+            console.print()
+            console.print(Text("  PRICE HISTORY", style="bold"))
+            console.print(chart, markup=False, highlight=False)
     if tick.get("stale"):
         console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))
     if error:
@@ -3886,6 +3939,7 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
             return
         render_live_frame(spec, tick, 0.0, console, interactive=False, interval=interval)
         return
+    history = fetch_live_history(spec)
     if not interactive:
         ticks = max_ticks or 1
         for i in range(ticks):
@@ -3896,7 +3950,14 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     Panel(Text(str(exc)), title="Live ticker", title_align="left", border_style="red", box=box.ROUNDED)
                 )
                 return
-            render_live_frame(spec, tick, i * interval, console, interactive=False, interval=interval)
+            price = safe_float(tick.get("price"))
+            if price is not None and math.isfinite(price) and price > 0:
+                history.append(price)
+                history = history[-120:]
+            render_live_frame(
+                spec, tick, i * interval, console,
+                interactive=False, interval=interval, history=history,
+            )
             if i + 1 < ticks and interval > 0:
                 time.sleep(interval)
         return
@@ -3954,6 +4015,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                 if worker is not None and state["done"]:
                     if state["tick"] is not None:
                         last = state["tick"]
+                        price = safe_float(last.get("price"))
+                        if price is not None and math.isfinite(price) and price > 0:
+                            history.append(price)
+                            history = history[-120:]
                         last_err = None
                     else:
                         last_err = state["err"]
@@ -3961,7 +4026,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     worker = None
                     next_fetch = time.time() + max(0.2, interval)
                 if last is not None:
-                    render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
+                    render_live_frame(
+                        spec, last, time.time() - start, console,
+                        error=last_err, interval=interval, history=history,
+                    )
                 else:
                     console.clear()
                     console.print()
