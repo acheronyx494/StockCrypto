@@ -25,20 +25,24 @@ class CompatibilityTests(unittest.TestCase):
 
 
 class LiveTickerTests(unittest.TestCase):
-    def test_crypto_history_is_extracted_and_invalid_values_are_ignored(self):
-        payload = {"prices": [[1, 10.0], [2, 11.5], [3, None], [4, float("nan")], [5, 12.0]]}
+    def test_crypto_history_is_extracted_with_real_timestamps(self):
+        payload = {"prices": [[1000, 10.0], [2000, 11.5], [3000, None], [4000, float("nan")], [5000, 12.0]]}
         with patch("stockcrypto.app._get_json", return_value=payload):
             self.assertEqual(
-                StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}),
-                [10.0, 11.5, 12.0],
+                StockCrypto.fetch_live_history_points({"kind": "crypto", "id": "bitcoin"}),
+                [(1.0, 10.0), (2.0, 11.5), (5.0, 12.0)],
             )
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}), [10.0, 11.5, 12.0])
 
-    def test_stock_history_is_extracted(self):
-        payload = {"chart": {"result": [{"indicators": {"quote": [{"close": [20.0, None, 21.5]}]}}]}}
+    def test_stock_history_is_extracted_with_real_timestamps(self):
+        payload = {"chart": {"result": [{
+            "timestamp": [100, 200, 300],
+            "indicators": {"quote": [{"close": [20.0, None, 21.5]}]},
+        }]}}
         with patch("stockcrypto.app._get_json", return_value=payload):
             self.assertEqual(
-                StockCrypto.fetch_live_history({"kind": "stock", "id": "AAPL"}),
-                [20.0, 21.5],
+                StockCrypto.fetch_live_history_points({"kind": "stock", "id": "AAPL"}),
+                [(100.0, 20.0), (300.0, 21.5)],
             )
 
     def test_history_failure_does_not_break_ticker(self):
@@ -68,7 +72,7 @@ class LiveTickerTests(unittest.TestCase):
         output = io.StringIO()
         console = stockcrypto.app.make_console(file=output, force_terminal=False)
         prices = iter([101.0, 102.0, 103.0])
-        with patch("stockcrypto.app.fetch_live_history", return_value=[100.0]), \
+        with patch("stockcrypto.app.fetch_live_history_points", return_value=[(1000.0, 100.0)]), \
              patch("stockcrypto.app.fetch_live", side_effect=lambda spec: {
                  "price": next(prices), "change_pct": 0.01,
              }), \
