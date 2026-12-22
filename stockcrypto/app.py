@@ -151,7 +151,15 @@ from stockcrypto.timeutils import (
 
 from stockcrypto.terminal import _menu_styles, read_key, term_width
 
-from stockcrypto.interface.menu import Menu, MenuItem
+from stockcrypto.interface.menu import Menu as _Menu, MenuItem
+
+
+class Menu(_Menu):
+    """Compatibility menu that honours monkeypatched legacy key readers."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("key_reader", lambda: read_key())
+        super().__init__(*args, **kwargs)
 
 
 def pause(message: str = "Press Enter to continue…") -> None:
