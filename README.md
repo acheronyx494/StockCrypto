@@ -31,7 +31,6 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
   - **60-day chart** drawn in the terminal with braille characters + 30-day sparkline
   - **Monte Carlo "possible 30-day range"** (simulation, not a forecast)
   - **Last 10 days** table
-  - **What this means** — a plain-English summary paragraph
   - Always ends with the not-financial-advice line
 - **Market overview** — top 10 crypto, biggest gainers/losers, trending coins,
   Fear & Greed index, and the big stock indexes (S&P 500, Nasdaq, Dow, VIX).
@@ -43,8 +42,7 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
   when they trigger. Manage them with `--alert list`, `--alert check` and
   `--alert remove N`, or from the Price alerts menu.
 - **Compare** two assets head-to-head — growth of $100, 7d/30d/90d/1y and
-  year-to-date returns, volatility, drawdown, RSI, correlation, and a
-  plain-English verdict.
+  year-to-date returns, volatility, drawdown, RSI, correlation.
 - **Watchlist** — save assets, see live prices and daily moves at a glance.
 - **Paper portfolio** — record pretend holdings, see total value, profit/loss,
   today's move, allocation bar and weights. A daily value snapshot builds a

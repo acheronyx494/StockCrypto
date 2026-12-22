@@ -11,7 +11,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 - One Python file `StockCrypto.py` plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
 - Ollama-style TUI menus (visual grammar taken from Ollama's bubbletea/lipgloss code).
-- Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range, plain-English verdict.
+- Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range.
 - Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
 - Live data with no API keys: CoinGecko (crypto), yfinance/Yahoo Finance (stocks, indices, news, fundamentals), Stooq fallback, alternative.me Fear & Greed.
 - NumPy + pandas + SciPy for all analysis.
@@ -68,7 +68,7 @@ Visual grammar copied from Ollama's `cmd/tui/tui.go` + `selector.go`:
 
 ## Menus & flows
 
-### Main menu — title `StockCrypto 1.2.0  ·  US market <open|closed|pre-market|after-hours>`
+### Main menu — title `StockCrypto 1.2.1  ·  US market <open|closed|pre-market|after-hours>`
 
 ```
 StockCrypto 1.2.0  ·  US market open
@@ -117,7 +117,7 @@ Rich-rendered terminal report (green up / red down / neutral grey, rounded panel
 8. **CHART** — 60-day braille line chart (plotext, green if up over period else red) + 30-day sparkline with low/high labels.
 9. **POSSIBLE 30-DAY RANGE** — Monte Carlo (1,000 paths, numpy normal draws from historical drift/vol) showing 10th / 50th / 90th percentile end values and % change; labeled "simulation, not a forecast".
 10. **LAST 10 DAYS** — date / close / change % table.
-11. **WHAT THIS MEANS** — 2–4 plain-English sentences from rules (momentum, trend, RSI zone, volatility, drawdown, relative performance) + `Not financial advice` footer.
+The report ends with the `Not financial advice` footer.
 
 ### After-report menu — `What next?`
 
@@ -144,7 +144,7 @@ One screen:
 
 ### Compare
 
-Pick A, pick B (any mix) → the two assets load in parallel (`ThreadPoolExecutor`), then a two-line normalized 1-year performance chart (plotext), table of 7d/30d/90d/1y + year-to-date returns, volatility, max drawdown, RSI, correlation of daily returns (NumPy), plain-English verdict. Then: Compare again / Back.
+Pick A, pick B (any mix) → the two assets load in parallel (`ThreadPoolExecutor`), then a two-line normalized 1-year performance chart (plotext), table of 7d/30d/90d/1y + year-to-date returns, volatility, max drawdown, RSI, correlation of daily returns (NumPy). The old "WHAT THIS MEANS" verdict panel was removed; the report ends with the disclaimer. Then: Compare again / Back.
 
 ### Watchlist
 
@@ -246,7 +246,7 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 - Monte Carlo: 1,000 paths × 30 days, lognormal via drift (mean daily log return clipped) + std, seeded; percentiles 10/50/90.
 - Correlation matrix (`numpy.corrcoef`) for Compare.
 - Sparkline: NumPy min-max scale into `▁▂▃▄▅▆▇█`.
-- "What this means": deterministic rule-based paragraph; never a prediction; always followed by disclaimer.
+- The old "What this means" summary is no longer rendered in the report, HTML or Compare panels; it is still produced in JSON output (`summary`) for scripts.
 
 ## Error handling
 

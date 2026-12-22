@@ -3,6 +3,25 @@
 All notable changes to StockCrypto are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] — 2026-12-22
+
+### Added
+
+- `StockCrypto.cmd` now checks that Python 3.12 or newer is available, verifies
+  the required packages (`numpy`, `pandas`, `scipy`, `rich`, `plotext`,
+  `yfinance`, `requests`) before launching, checks a local `.venv`, runs the
+  app with `-X utf8` and switches the console to UTF-8 (`chcp 65001`).
+- `install.sh` and `install.ps1` now check for `StockCrypto.py` next to the
+  installer and verify the install by importing all dependencies and running
+  `StockCrypto.py --version`.
+
+### Removed
+
+- The "WHAT THIS MEANS" summary panel is no longer shown in asset reports
+  (terminal) or HTML reports, and the "WHAT THIS MEANS" verdict panel is no
+  longer shown in Compare. The summary is still produced in JSON output
+  (`summary`) for scripts.
+
 ## [1.2.0] — 2026-12-21
 
 A big feature drop: alerts, a daily digest, portfolio history, CSV import/export,
@@ -93,6 +112,7 @@ market status, faster and sturdier fetching, and USD conversion for non-US stock
   TXT/HTML/CSV exports, offline cache and recent lookups.
 - Windows/macOS/Linux launchers and installers.
 
+[1.2.1]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.1
 [1.2.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.0
 [1.1.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.1.0
 [1.0.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.0.0
