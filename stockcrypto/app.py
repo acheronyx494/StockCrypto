@@ -149,7 +149,7 @@ from stockcrypto.timeutils import (
 
 
 
-from stockcrypto.terminal import _decode_posix_key, _menu_styles, read_key, term_width
+from stockcrypto.terminal import _cbreak_stdin, _decode_posix_key, _menu_styles, read_key, term_width
 
 from stockcrypto.interface.menu import Menu as _Menu, MenuItem
 
