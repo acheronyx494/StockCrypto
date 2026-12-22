@@ -86,6 +86,8 @@ The application is organized as a Python package. `StockCrypto.py` remains as a 
 - `stockcrypto/catalog.py` — built-in stock, crypto, and benchmark catalogs.
 - `stockcrypto/providers/http.py` — retrying, size-limited HTTP JSON client.
 - `stockcrypto/analysis.py` — reusable time-series and risk calculations.
+- `stockcrypto/utils.py` and `stockcrypto/timeutils.py` — shared formatting, normalization, and market-session helpers.
+- `stockcrypto/terminal.py` and `stockcrypto/interface/menu.py` — cross-platform key input and reusable menu UI.
 - `stockcrypto/cache.py` — cache lifecycle, freshness, and pruning.
 - `stockcrypto/storage.py` and `stockcrypto/state.py` — atomic JSON persistence and state migration.
 - `stockcrypto/models.py` — typed shapes for normalized application data.
