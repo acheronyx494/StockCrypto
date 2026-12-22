@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import io
 import json
 import math
@@ -27,7 +28,8 @@ import shutil
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -60,7 +62,7 @@ except ImportError as _exc:  # pragma: no cover
 # Constants
 # ---------------------------------------------------------------------------
 APP_NAME = "StockCrypto"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
@@ -70,6 +72,8 @@ CACHE_TTL = 600          # seconds a cached asset stays "fresh"
 OVERVIEW_TTL = 300
 CACHE_MAX_AGE_DAYS = 30  # cached files not used for this long get cleaned up
 CACHE_MAX_FILES = 200
+PORTFOLIO_HISTORY_DAYS = 366
+ALERT_DIRECTIONS = ("above", "below", "up", "down")
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -381,6 +385,54 @@ def parse_iso(ts: Optional[str]) -> Optional[datetime]:
         return dt.astimezone()
     except Exception:
         return None
+
+
+def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (n - 1))
+
+
+def _us_eastern(dt: datetime) -> datetime:
+    """Convert a UTC datetime to US Eastern, handling daylight saving without tzdata."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    utc = dt.astimezone(timezone.utc)
+    y = utc.year
+    dst_start_day = _nth_weekday_of_month(y, 3, 6, 2)   # second Sunday in March
+    dst_end_day = _nth_weekday_of_month(y, 11, 6, 1)    # first Sunday in November
+    dst_start = datetime(dst_start_day.year, dst_start_day.month, dst_start_day.day, 7, 0, tzinfo=timezone.utc)
+    dst_end = datetime(dst_end_day.year, dst_end_day.month, dst_end_day.day, 6, 0, tzinfo=timezone.utc)
+    offset = -4 if dst_start <= utc < dst_end else -5
+    return utc.astimezone(timezone(timedelta(hours=offset)))
+
+
+def market_status(now: Optional[datetime] = None) -> dict:
+    """Regular US stock-market hours (weekdays, holidays not included)."""
+    utc = now or datetime.now(timezone.utc)
+    if utc.tzinfo is None:
+        utc = utc.replace(tzinfo=timezone.utc)
+    et = _us_eastern(utc)
+    weekday = et.weekday()
+    minutes = et.hour * 60 + et.minute
+    open_m, close_m, pre_m, after_m = 9 * 60 + 30, 16 * 60, 4 * 60, 20 * 60
+    if weekday < 5 and pre_m <= minutes < open_m:
+        label, detail = "pre-market", "US pre-market · regular open 9:30 AM ET"
+    elif weekday < 5 and open_m <= minutes < close_m:
+        label, detail = "open", "US market open · closes 4:00 PM ET"
+    elif weekday < 5 and close_m <= minutes < after_m:
+        label, detail = "after-hours", "US after-hours · regular close was 4:00 PM ET"
+    else:
+        label = "closed"
+        if weekday < 5 and minutes < pre_m:
+            when = "today"
+        else:
+            nxt = et.date() + timedelta(days=1)
+            while nxt.weekday() >= 5:
+                nxt += timedelta(days=1)
+            when = nxt.strftime("%A")
+        detail = f"US market closed · opens {when} 9:30 AM ET"
+    return {"label": label, "short": f"US market {label}", "detail": detail, "et_time": et.strftime("%H:%M ET")}
 
 
 # ---------------------------------------------------------------------------
@@ -1267,31 +1319,39 @@ def _cache_ts(payload: dict) -> Optional[datetime]:
 
 
 def _get_json(url: str, params: Optional[dict] = None, timeout: int = 15) -> Any:
-    """GET a JSON document with one polite retry on 429/5xx/connection errors."""
+    """GET a JSON document with polite retries on 429/5xx/connection errors."""
     if OFFLINE:
         raise NetworkError("Offline mode is on — no internet requests.")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     last_error: Optional[Exception] = None
-    for attempt in range(2):
+    attempts = 3
+    for attempt in range(attempts):
         try:
             resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         except requests.RequestException as exc:
             last_error = exc
-            if attempt == 0:
-                time.sleep(0.8)
+            if attempt < attempts - 1:
+                time.sleep(0.7 * (2 ** attempt))
                 continue
             raise NetworkError(f"Couldn't reach the internet ({exc.__class__.__name__}).") from exc
         if resp.status_code == 404:
             raise UnknownAsset("not found")
         if resp.status_code == 429:
-            if attempt == 0:
-                time.sleep(1.5)
+            if attempt < attempts - 1:
+                wait = 1.2 * (2 ** attempt)
+                try:
+                    retry_after = float(resp.headers.get("Retry-After") or 0)
+                    if 0 < retry_after <= 5:
+                        wait = retry_after
+                except (TypeError, ValueError, AttributeError):
+                    pass
+                time.sleep(wait)
                 continue
             raise RateLimited("The data provider is rate-limiting us — try again in a minute.")
         if resp.status_code >= 500:
             last_error = NetworkError(f"The data provider had a hiccup (HTTP {resp.status_code}).")
-            if attempt == 0:
-                time.sleep(0.8)
+            if attempt < attempts - 1:
+                time.sleep(0.7 * (2 ** attempt))
                 continue
             raise last_error
         if resp.status_code >= 400:
@@ -2091,40 +2151,97 @@ def _crypto_quotes(ids: list[str]) -> dict[str, dict]:
     return out
 
 
+def _stock_quote_entry(spec: dict) -> dict:
+    """One lightweight stock quote (price + today's change), raising on failure."""
+    entry = {"spec": spec, "ok": False, "price": None, "change_pct": None, "name": spec.get("name") or spec["id"]}
+    data, _stale = _cached_call(f"quote_{spec['id']}", lambda: _stock_yahoo_chart(spec["id"]), ttl=120)
+    meta = data.get("meta") or {}
+    price = safe_float(meta.get("price"))
+    prev = safe_float(meta.get("prev_close"))
+    if price is not None:
+        entry.update(
+            ok=True,
+            price=price,
+            change_pct=(price / prev - 1.0) if prev else None,
+            name=meta.get("name") or entry["name"],
+        )
+    return entry
+
+
 def fetch_quotes(specs: list[dict]) -> list[dict]:
-    """Lightweight live price + today's change for each spec (watchlist / portfolio)."""
-    results: list[dict] = []
+    """Lightweight live price + today's change for each spec (watchlist / portfolio).
+
+    Crypto quotes come from one batched CoinGecko call; stock quotes are fetched
+    in parallel so a long watchlist loads much faster than one-by-one.
+    """
+    if not specs:
+        return []
     crypto_ids = [s["id"] for s in specs if s["kind"] == "crypto"]
+    stock_specs = [s for s in specs if s["kind"] != "crypto"]
     crypto_map: dict[str, dict] = {}
     crypto_error = False
-    if crypto_ids:
-        try:
-            crypto_map = _crypto_quotes(crypto_ids)
-        except Exception:
-            crypto_error = True
-    for spec in specs:
+    stock_entries: dict[int, dict] = {}
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(stock_specs) + (1 if crypto_ids else 0)))) as pool:
+        crypto_fut = pool.submit(_crypto_quotes, crypto_ids) if crypto_ids else None
+        stock_futs = [(i, s, pool.submit(_stock_quote_entry, s)) for i, s in enumerate(specs) if s["kind"] != "crypto"]
+        if crypto_fut is not None:
+            try:
+                crypto_map = crypto_fut.result()
+            except Exception:
+                crypto_error = True
+        for i, _spec, fut in stock_futs:
+            try:
+                stock_entries[i] = fut.result()
+            except Exception:
+                stock_entries[i] = {
+                    "spec": _spec, "ok": False, "price": None, "change_pct": None,
+                    "name": _spec.get("name") or _spec["id"],
+                }
+
+    results: list[dict] = []
+    for i, spec in enumerate(specs):
+        if spec["kind"] != "crypto":
+            results.append(stock_entries.get(i) or {"spec": spec, "ok": False, "price": None, "change_pct": None, "name": spec.get("name") or spec["id"]})
+            continue
         entry = {"spec": spec, "ok": False, "price": None, "change_pct": None, "name": spec.get("name") or spec["id"]}
         try:
-            if spec["kind"] == "crypto":
-                q = crypto_map.get(spec["id"])
-                if q is None and crypto_error:
-                    cached = _read_cache(f"crypto_{spec['id']}")
-                    if cached is not None:
-                        asset = _build_crypto_asset(spec["id"], cached["data"], _cache_ts(cached))
-                        q = {"price": asset["price"], "change_pct": asset["change_pct"], "name": asset["name"]}
-                if q:
-                    entry.update(ok=True, price=q.get("price"), change_pct=q.get("change_pct"), name=q.get("name") or entry["name"])
-            else:
-                data, _stale = _cached_call(f"quote_{spec['id']}", lambda s=spec: _stock_yahoo_chart(s["id"]), ttl=120)
-                meta = data.get("meta") or {}
-                price = safe_float(meta.get("price"))
-                prev = safe_float(meta.get("prev_close"))
-                if price is not None:
-                    entry.update(ok=True, price=price, change_pct=(price / prev - 1.0) if prev else None,
-                                 name=meta.get("name") or entry["name"])
+            q = crypto_map.get(spec["id"])
+            if q is None and crypto_error:
+                cached = _read_cache(f"crypto_{spec['id']}")
+                if cached is not None:
+                    asset = _build_crypto_asset(spec["id"], cached["data"], _cache_ts(cached))
+                    q = {"price": asset["price"], "change_pct": asset["change_pct"], "name": asset["name"]}
+            if q:
+                entry.update(ok=True, price=q.get("price"), change_pct=q.get("change_pct"), name=q.get("name") or entry["name"])
         except Exception:
             pass
         results.append(entry)
+    return results
+
+
+def fetch_assets_parallel(specs: list[dict], force: bool = False) -> list[dict]:
+    """Load full assets concurrently, keeping results in input order.
+
+    The first exception (in input order) is re-raised after all workers finish.
+    """
+    if not specs:
+        return []
+    if len(specs) == 1:
+        return [load_asset(specs[0], force=force)]
+    with ThreadPoolExecutor(max_workers=min(4, len(specs))) as pool:
+        futures = [pool.submit(load_asset, spec, force) for spec in specs]
+        results: list[Any] = []
+        first_error: Optional[BaseException] = None
+        for fut in futures:
+            try:
+                results.append(fut.result())
+            except BaseException as exc:  # keep going so other workers finish cleanly
+                results.append(None)
+                if first_error is None:
+                    first_error = exc
+    if first_error is not None:
+        raise first_error
     return results
 
 
@@ -2187,6 +2304,55 @@ def fetch_live(spec: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Currency conversion (rough USD equivalent for non-USD listings)
+# ---------------------------------------------------------------------------
+FX_TTL = 3600
+_USD_PEGGED = {"USD", "USDT", "USDC", "BUSD", "DAI", "TUSD", "FDUSD"}
+
+
+def _fx_rate_to_usd(currency: Optional[str]) -> Optional[float]:
+    """How many USD one unit of `currency` is worth, or None if unavailable.
+
+    Uses Yahoo Finance FX pairs (e.g. EURUSD=X) cached for an hour. In offline
+    mode only a saved rate is used. Pence sterling (GBp/GBX) is 1/100 of GBP.
+    """
+    cur = (currency or "USD").strip()
+    upper = cur.upper()
+    if upper in _USD_PEGGED:
+        return 1.0
+    if cur == "GBp" or upper in ("GBX", "GBP-PENCE"):
+        gbp = _fx_rate_to_usd("GBP")
+        return gbp / 100.0 if gbp is not None else None
+    if not re.fullmatch(r"[A-Z]{3}", upper):
+        return None
+    key = f"fx_{upper}USD"
+    if OFFLINE:
+        cached = _read_cache(key)
+        if cached is None:
+            return None
+        meta = (cached.get("data") or {}).get("meta") or {}
+        rate = safe_float(meta.get("price"))
+        return rate if (rate is not None and rate > 0) else None
+    try:
+        data, _stale = _cached_call(key, lambda: _stock_yahoo_chart(f"{upper}USD=X"), ttl=FX_TTL)
+        meta = data.get("meta") or {}
+        rate = safe_float(meta.get("price"))
+        return rate if (rate is not None and rate > 0) else None
+    except Exception:
+        return None
+
+
+def convert_to_usd(amount: Optional[float], currency: Optional[str]) -> Optional[float]:
+    """Convert an amount to USD when a rate is available; USD passes through."""
+    if amount is None:
+        return None
+    rate = _fx_rate_to_usd(currency or "USD")
+    if rate is None:
+        return None
+    return amount * rate
+
+
+# ---------------------------------------------------------------------------
 # Persistence: watchlist, paper portfolio, recent lookups
 # ---------------------------------------------------------------------------
 def _backup_data_file() -> None:
@@ -2213,6 +2379,35 @@ def _clean_spec_entry(entry: Any) -> Optional[dict]:
         "name": str(name) if name else ident,
         "symbol": str(symbol) if symbol else (ident.upper() if kind == "stock" else ""),
     }
+
+
+def _clean_alert_entry(entry: Any) -> Optional[dict]:
+    """Validate one saved price alert; return a clean copy or None if unusable."""
+    if not isinstance(entry, dict):
+        return None
+    kind = str(entry.get("kind") or "").strip().lower()
+    ident = entry.get("id")
+    direction = str(entry.get("direction") or "").strip().lower()
+    threshold = safe_float(entry.get("threshold"))
+    if kind not in ("stock", "crypto") or not isinstance(ident, str) or not ident.strip():
+        return None
+    if direction not in ALERT_DIRECTIONS or threshold is None or not math.isfinite(threshold) or threshold <= 0:
+        return None
+    ident = ident.strip()
+    alert = {
+        "kind": kind,
+        "id": ident,
+        "name": str(entry.get("name") or ident),
+        "symbol": str(entry.get("symbol") or (ident.upper() if kind == "stock" else "")),
+        "direction": direction,
+        "threshold": float(threshold),
+        "created_at": str(entry.get("created_at") or local_now_str()),
+    }
+    if entry.get("triggered_at"):
+        alert["triggered_at"] = str(entry["triggered_at"])
+        alert["triggered_price"] = safe_float(entry.get("triggered_price"))
+        alert["triggered_note"] = str(entry.get("triggered_note") or "")
+    return alert
 
 
 def load_data() -> dict:
@@ -2301,6 +2496,52 @@ def load_data() -> dict:
         portfolio = {}
     data["portfolio"] = portfolio
 
+    alerts = data.get("alerts")
+    if not isinstance(alerts, list):
+        if "alerts" in data:
+            needs_backup = True
+        alerts = []
+    cleaned_alerts: list[dict] = []
+    seen_alerts: set[tuple] = set()
+    for entry in alerts:
+        alert = _clean_alert_entry(entry)
+        if alert is None:
+            needs_backup = True
+            continue
+        sig = (alert["kind"], alert["id"].lower(), alert["direction"], alert["threshold"], alert.get("triggered_at") or "")
+        if sig in seen_alerts:
+            needs_backup = True
+            continue
+        seen_alerts.add(sig)
+        cleaned_alerts.append(alert)
+    if len(cleaned_alerts) != len(alerts):
+        needs_backup = True
+    data["alerts"] = cleaned_alerts
+
+    history = data.get("portfolio_history")
+    if not isinstance(history, dict):
+        if "portfolio_history" in data:
+            needs_backup = True
+        history = {}
+    cleaned_history: dict[str, dict] = {}
+    for day, snap in history.items():
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or not isinstance(snap, dict):
+            needs_backup = True
+            continue
+        value = safe_float(snap.get("value"))
+        cost = safe_float(snap.get("cost"))
+        if value is None or value < 0 or cost is None or cost < 0:
+            needs_backup = True
+            continue
+        cleaned_history[day] = {"value": value, "cost": cost}
+    if len(cleaned_history) > PORTFOLIO_HISTORY_DAYS:
+        needs_backup = True
+        keep = sorted(cleaned_history)[-PORTFOLIO_HISTORY_DAYS:]
+        cleaned_history = {k: cleaned_history[k] for k in keep}
+    if len(cleaned_history) != len(history):
+        needs_backup = True
+    data["portfolio_history"] = cleaned_history
+
     if needs_backup:
         _backup_data_file()
     return data
@@ -2342,6 +2583,297 @@ def toggle_watchlist(spec: dict) -> bool:
     return True
 
 
+# ---- Price alerts -----------------------------------------------------------
+def describe_alert(alert: dict) -> str:
+    """Plain-English one-liner for a price alert."""
+    name = alert.get("name") or alert.get("id") or "?"
+    sym = alert.get("symbol") or ""
+    label = f"{name} ({sym})" if sym and sym != name else name
+    direction = alert.get("direction")
+    threshold = safe_float(alert.get("threshold")) or 0.0
+    if direction == "above":
+        return f"{label} above {fmt_price(threshold)}"
+    if direction == "below":
+        return f"{label} below {fmt_price(threshold)}"
+    if direction == "up":
+        return f"{label} up {threshold:g}% today"
+    if direction == "down":
+        return f"{label} down {threshold:g}% today"
+    return label
+
+
+def evaluate_alert(alert: dict, price: Optional[float], change_pct: Optional[float]) -> bool:
+    """True when the alert's condition is met by this price / daily change.
+
+    `above`/`below` compare the price to the threshold; `up`/`down` compare
+    today's percentage move (threshold is a percent, e.g. 5 means 5%).
+    Already-triggered alerts never fire again.
+    """
+    if alert.get("triggered_at"):
+        return False
+    threshold = safe_float(alert.get("threshold"))
+    if threshold is None:
+        return False
+    direction = alert.get("direction")
+    if direction == "above":
+        return price is not None and price >= threshold
+    if direction == "below":
+        return price is not None and price <= threshold
+    if direction == "up":
+        return change_pct is not None and change_pct * 100.0 >= threshold
+    if direction == "down":
+        return change_pct is not None and change_pct * 100.0 <= -threshold
+    return False
+
+
+def add_alert(spec: dict, direction: str, threshold: float) -> dict:
+    """Save a new price alert for a stock or coin."""
+    direction = (direction or "").strip().lower()
+    if direction not in ALERT_DIRECTIONS:
+        raise ValueError(f"direction must be one of {', '.join(ALERT_DIRECTIONS)}")
+    if threshold is None or not math.isfinite(threshold) or threshold <= 0:
+        raise ValueError("threshold must be a number greater than zero")
+    alert = {
+        "kind": spec["kind"],
+        "id": spec["id"],
+        "name": spec.get("name") or spec["id"],
+        "symbol": spec.get("symbol") or (spec["id"].upper() if spec["kind"] == "stock" else ""),
+        "direction": direction,
+        "threshold": float(threshold),
+        "created_at": local_now_str(),
+    }
+    data = load_data()
+    data["alerts"].append(alert)
+    save_data(data)
+    return alert
+
+
+def remove_alert(index: int) -> Optional[dict]:
+    """Remove the alert at 1-based position `index`; returns it or None."""
+    data = load_data()
+    alerts = data.get("alerts") or []
+    if index < 1 or index > len(alerts):
+        return None
+    removed = alerts.pop(index - 1)
+    data["alerts"] = alerts
+    save_data(data)
+    return removed
+
+
+def _active_alert_specs(alerts: list[dict]) -> list[dict]:
+    specs: list[dict] = []
+    seen: set[str] = set()
+    for alert in alerts:
+        if alert.get("triggered_at"):
+            continue
+        key = spec_key(alert)
+        if key in seen:
+            continue
+        seen.add(key)
+        specs.append({
+            "kind": alert["kind"], "id": alert["id"],
+            "name": alert.get("name") or alert["id"], "symbol": alert.get("symbol") or "",
+        })
+    return specs
+
+
+def check_alerts(quotes_by_key: Optional[dict[str, dict]] = None) -> list[dict]:
+    """Evaluate active alerts and mark any that just triggered.
+
+    Pass `quotes_by_key` (spec_key -> quote) to reuse prices a view already
+    fetched; otherwise the needed quotes are fetched now. Returns the alerts
+    that triggered during this check.
+    """
+    data = load_data()
+    alerts = data.get("alerts") or []
+    active = [a for a in alerts if not a.get("triggered_at")]
+    if not active:
+        return []
+    if quotes_by_key is None:
+        quotes = fetch_quotes(_active_alert_specs(active))
+        quotes_by_key = {spec_key(q["spec"]): q for q in quotes if isinstance(q, dict) and q.get("spec")}
+    triggered: list[dict] = []
+    changed = False
+    for alert in alerts:
+        if alert.get("triggered_at"):
+            continue
+        quote = quotes_by_key.get(spec_key(alert))
+        if not quote or not quote.get("ok"):
+            continue
+        price = safe_float(quote.get("price"))
+        chg = safe_float(quote.get("change_pct"))
+        if evaluate_alert(alert, price, chg):
+            alert["triggered_at"] = local_now_str()
+            alert["triggered_price"] = price
+            alert["triggered_note"] = describe_alert(alert)
+            changed = True
+            triggered.append(dict(alert))
+    if changed:
+        save_data(data)
+    return triggered
+
+
+# ---- Portfolio value history ------------------------------------------------
+def record_portfolio_snapshot(value: Optional[float], cost: Optional[float], when: Optional[date] = None) -> bool:
+    """Save one portfolio value snapshot per day for the history sparkline."""
+    if value is None or not math.isfinite(value) or value <= 0:
+        return False
+    data = load_data()
+    history = dict(data.get("portfolio_history") or {})
+    day = (when or date.today()).isoformat()
+    history[day] = {"value": round(float(value), 4), "cost": round(float(cost or 0.0), 4)}
+    keep = sorted(history)[-PORTFOLIO_HISTORY_DAYS:]
+    data["portfolio_history"] = {k: history[k] for k in keep}
+    save_data(data)
+    return True
+
+
+def portfolio_history_stats(history: Optional[dict]) -> dict:
+    """Summarise saved daily snapshots: first/last value, change and sparkline points."""
+    rows: list[tuple[str, float]] = []
+    for day in sorted(history or {}):
+        snap = (history or {}).get(day)
+        if not isinstance(snap, dict):
+            continue
+        value = safe_float(snap.get("value"))
+        if value is not None:
+            rows.append((day, value))
+    if not rows:
+        return {
+            "days": 0, "points": [], "dates": [], "first_date": None, "last_date": None,
+            "first_value": None, "last_value": None, "change": None, "change_pct": None,
+        }
+    first_day, first_value = rows[0]
+    last_day, last_value = rows[-1]
+    change = last_value - first_value
+    pct = (last_value / first_value - 1.0) if first_value > 0 else None
+    return {
+        "days": len(rows),
+        "points": [r[1] for r in rows],
+        "dates": [r[0] for r in rows],
+        "first_date": first_day,
+        "last_date": last_day,
+        "first_value": first_value,
+        "last_value": last_value,
+        "change": change,
+        "change_pct": pct,
+    }
+
+
+# ---- CSV import / export ------------------------------------------------------
+WATCHLIST_CSV_FIELDS = ["kind", "id", "name", "symbol"]
+PORTFOLIO_CSV_FIELDS = ["kind", "id", "name", "symbol", "qty", "avg_cost"]
+
+
+def _read_csv_rows(path: Path) -> tuple[list[str], list[dict]]:
+    with path.open("r", newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        if not reader.fieldnames:
+            raise ValueError("That CSV file is empty.")
+        headers = [str(h or "").strip().lower() for h in reader.fieldnames]
+        rows: list[dict] = []
+        for raw in reader:
+            row = {}
+            for orig, norm in zip(reader.fieldnames, headers):
+                row[norm] = str(raw.get(orig) or "").strip()
+            rows.append(row)
+    return headers, rows
+
+
+def export_watchlist_csv(path: Any) -> tuple[Path, int]:
+    """Write the watchlist to CSV; returns (path, number of assets)."""
+    data = load_data()
+    wl = data.get("watchlist") or []
+    out = Path(str(path)).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=WATCHLIST_CSV_FIELDS)
+        writer.writeheader()
+        for spec in wl:
+            writer.writerow({k: spec.get(k, "") for k in WATCHLIST_CSV_FIELDS})
+    return out, len(wl)
+
+
+def import_watchlist_csv(path: Any) -> tuple[int, int]:
+    """Merge assets from a CSV into the watchlist; returns (added, skipped)."""
+    src = Path(str(path)).expanduser()
+    if not src.exists():
+        raise FileNotFoundError(f"No file at {src}")
+    headers, rows = _read_csv_rows(src)
+    if "kind" not in headers or "id" not in headers:
+        raise ValueError("Watchlist CSV needs columns: kind, id, name, symbol")
+    data = load_data()
+    wl = data.setdefault("watchlist", [])
+    existing = {spec_key(s) for s in wl}
+    added = skipped = 0
+    for row in rows:
+        spec = _clean_spec_entry(row)
+        if spec is None:
+            skipped += 1
+            continue
+        key = spec_key(spec)
+        if key in existing:
+            skipped += 1
+            continue
+        wl.append(spec)
+        existing.add(key)
+        added += 1
+    if added:
+        save_data(data)
+    return added, skipped
+
+
+def export_portfolio_csv(path: Any) -> tuple[Path, int]:
+    """Write paper holdings to CSV; returns (path, number of holdings)."""
+    data = load_data()
+    pf = data.get("portfolio") or {}
+    out = Path(str(path)).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=PORTFOLIO_CSV_FIELDS)
+        writer.writeheader()
+        for key, h in pf.items():
+            kind, _, ident = key.partition(":")
+            writer.writerow({
+                "kind": kind,
+                "id": ident,
+                "name": h.get("name") or ident,
+                "symbol": h.get("symbol") or "",
+                "qty": h.get("qty", ""),
+                "avg_cost": h.get("avg_cost", ""),
+            })
+    return out, len(pf)
+
+
+def import_portfolio_csv(path: Any) -> tuple[int, int, int]:
+    """Merge holdings from a CSV into the paper portfolio; returns (added, updated, skipped)."""
+    src = Path(str(path)).expanduser()
+    if not src.exists():
+        raise FileNotFoundError(f"No file at {src}")
+    headers, rows = _read_csv_rows(src)
+    if not {"kind", "id", "qty", "avg_cost"}.issubset(set(headers)):
+        raise ValueError("Portfolio CSV needs columns: kind, id, name, symbol, qty, avg_cost")
+    data = load_data()
+    pf = data.setdefault("portfolio", {})
+    added = updated = skipped = 0
+    for row in rows:
+        spec = _clean_spec_entry(row)
+        qty = safe_float(row.get("qty"))
+        avg = safe_float(row.get("avg_cost"))
+        if spec is None or qty is None or avg is None or qty <= 0 or avg <= 0:
+            skipped += 1
+            continue
+        key = spec_key(spec)
+        if key in pf:
+            updated += 1
+        else:
+            added += 1
+        pf[key] = {"qty": qty, "avg_cost": avg, "name": spec["name"], "symbol": spec["symbol"]}
+    if added or updated:
+        save_data(data)
+    return added, updated, skipped
+
+
 # ---------------------------------------------------------------------------
 # Analysis engine (NumPy + pandas + SciPy)
 # ---------------------------------------------------------------------------
@@ -2371,6 +2903,24 @@ def period_return(closes: Optional[pd.Series], days: int) -> Optional[float]:
         if len(closes) <= days:
             return None
         base = float(closes.iloc[-days - 1])
+    if base <= 0:
+        return None
+    return last / base - 1.0
+
+
+def ytd_return(closes: Optional[pd.Series], year: Optional[int] = None) -> Optional[float]:
+    """Return since the first trading day of the year (defaults to the data's last year)."""
+    if closes is None or len(closes) < 2:
+        return None
+    idx = closes.index
+    if not isinstance(idx, pd.DatetimeIndex):
+        return None
+    target_year = year if year is not None else int(idx[-1].year)
+    in_year = closes[idx.year == target_year]
+    if len(in_year) < 2:
+        return None
+    base = float(in_year.iloc[0])
+    last = float(in_year.iloc[-1])
     if base <= 0:
         return None
     return last / base - 1.0
@@ -2823,7 +3373,10 @@ def render_report(asset: dict, m: dict, console: Console, *, show_chart: bool = 
     head.append(f"  ·  {kind_label}  ·  {currency}  ·  {asset.get('exchange') or '—'}", style="dim")
     if in_watchlist({"kind": kind, "id": asset.get("id")}):
         head.append("  ·  ★ Watchlist", style="yellow")
-    sub = Text(f"Fetched {asset.get('fetched_at', '')}  ·  Source: {asset.get('source', '')}", style="dim")
+    sub = Text(
+        f"Fetched {asset.get('fetched_at', '')}  ·  Source: {asset.get('source', '')}  ·  {market_status()['short']}",
+        style="dim",
+    )
     body = Text.assemble(head, "\n", sub)
     if asset.get("stale"):
         body.append("\n")
@@ -2838,6 +3391,10 @@ def render_report(asset: dict, m: dict, console: Console, *, show_chart: bool = 
     line.append_text(change_text(asset.get("change_pct"), arrow=True))
     line.append(" today", style="dim")
     console.print(line)
+    if currency.upper() != "USD" and price is not None:
+        usd_price = convert_to_usd(price, currency)
+        if usd_price is not None:
+            console.print(Text(f"  ≈ ${usd_price:,.2f} USD at today's exchange rate", style="dim"))
     dh, dl = safe_float(asset.get("day_high")), safe_float(asset.get("day_low"))
     if dh is not None and dl is not None:
         console.print(Text(f"  Day range   {fmt_price(dl)} – {fmt_price(dh)}"))
@@ -3419,7 +3976,10 @@ def render_overview(data: dict, console: Console) -> None:
     body = Text.assemble(
         Text("Market overview", style="bold"),
         "\n",
-        Text(f"Fetched {fetched}  ·  Sources: CoinGecko · alternative.me · Yahoo Finance", style="dim"),
+        Text(
+            f"Fetched {fetched}  ·  Sources: CoinGecko · alternative.me · Yahoo Finance  ·  {market_status()['short']}",
+            style="dim",
+        ),
     )
     if data.get("stale"):
         body.append("\n")
@@ -3541,6 +4101,7 @@ def compare_assets(a: dict, b: dict) -> dict:
     rets: dict[str, tuple[Optional[float], Optional[float]]] = {}
     for label, days in (("7d", 7), ("30d", 30), ("90d", 90), ("1y", 365)):
         rets[label] = (period_return(ca, days), period_return(cb, days))
+    rets["ytd"] = (ytd_return(ca), ytd_return(cb))
     corr: Optional[float] = None
     both = pd.DataFrame({"a": ca, "b": cb}).dropna()
     if len(both) >= 10:
@@ -3673,7 +4234,7 @@ def render_compare(a: dict, b: dict, res: dict, console: Console) -> None:
     t.add_column(f"{an} ({asym})", justify="right")
     t.add_column(f"{bn} ({bsym})", justify="right")
     t.add_row("Price now", fmt_price(a.get("price")), fmt_price(b.get("price")))
-    for label, key in (("7 days", "7d"), ("30 days", "30d"), ("90 days", "90d"), ("1 year", "1y")):
+    for label, key in (("7 days", "7d"), ("30 days", "30d"), ("90 days", "90d"), ("1 year", "1y"), ("Year to date", "ytd")):
         ra, rb = res["returns"].get(key, (None, None))
         t.add_row(label, change_text(ra), change_text(rb))
     t.add_row(
@@ -3790,6 +4351,35 @@ def _watchlist_add(console: Console) -> None:
     pause()
 
 
+def _watchlist_import_flow(console: Console) -> None:
+    path = _prompt_line("Import watchlist from CSV file: ")
+    if not path:
+        return
+    try:
+        added, skipped = import_watchlist_csv(path)
+    except (OSError, ValueError) as exc:
+        console.print(Text(f"Couldn't import watchlist: {exc}", style="bold red"))
+        pause()
+        return
+    console.print(Text(f"Imported {added} asset(s), skipped {skipped}.", style="bold green"))
+    pause()
+
+
+def _watchlist_export_flow(console: Console) -> None:
+    default = BASE_DIR / "watchlist.csv"
+    path = _prompt_line(f"Save watchlist to [{default}]: ", allow_empty=True)
+    if path is None:
+        return
+    try:
+        out, count = export_watchlist_csv(path if path else str(default))
+    except OSError as exc:
+        console.print(Text(f"Couldn't export watchlist: {exc}", style="bold red"))
+        pause()
+        return
+    console.print(Text(f"Exported {count} asset(s) → {out}", style="bold green"))
+    pause()
+
+
 def flow_watchlist(console: Console) -> None:
     while True:
         data = load_data()
@@ -3811,6 +4401,7 @@ def flow_watchlist(console: Console) -> None:
                 "★ Watchlist",
                 [
                     MenuItem("Add an asset", "Pick a coin or stock to follow", "add"),
+                    MenuItem("Import CSV", "Add assets from a CSV file (kind, id, name, symbol)", "import"),
                     MenuItem("Back", "Return to the main menu", "back"),
                 ],
                 filterable=False,
@@ -3819,6 +4410,9 @@ def flow_watchlist(console: Console) -> None:
             ).run()
             if choice == "add":
                 _watchlist_add(console)
+                continue
+            if choice == "import":
+                _watchlist_import_flow(console)
                 continue
             return
         try:
@@ -3829,6 +4423,14 @@ def flow_watchlist(console: Console) -> None:
         entries = [{"spec": s, "quote": q} for s, q in zip(wl, quotes)]
         console.print()
         render_watchlist_table(entries, console)
+        quote_map = {spec_key(s): q for s, q in zip(wl, quotes) if isinstance(q, dict)}
+        try:
+            triggered = check_alerts(quote_map)
+        except Exception:
+            triggered = []
+        if triggered:
+            render_alert_banner(triggered, console)
+        console.print(Text("  " + DISCLAIMER, style="dim"))
         items: list[MenuItem] = []
         for s, q in zip(wl, quotes):
             chg = q.get("change_pct")
@@ -3840,6 +4442,8 @@ def flow_watchlist(console: Console) -> None:
             items.append(MenuItem(label, desc, spec_key(s), badge="★"))
         items.append(MenuItem("Add an asset", "Pick a coin or stock to follow", "__add__", section="Actions"))
         items.append(MenuItem("Remove an asset", "Take the highlighted asset off the list", "__remove__"))
+        items.append(MenuItem("Export CSV", "Save your watchlist to a spreadsheet-friendly file", "__export__"))
+        items.append(MenuItem("Import CSV", "Add assets from a CSV file (kind, id, name, symbol)", "__import__"))
         items.append(MenuItem("Back", "Return to the main menu", "__back__"))
         menu = Menu(
             "★ Watchlist",
@@ -3854,6 +4458,10 @@ def flow_watchlist(console: Console) -> None:
             return
         if choice == "__add__":
             _watchlist_add(console)
+        elif choice == "__export__":
+            _watchlist_export_flow(console)
+        elif choice == "__import__":
+            _watchlist_import_flow(console)
         elif choice == "__remove__":
             target = next((s for s in wl if spec_key(s) == menu.last_value), None)
             if target is not None:
@@ -3927,7 +4535,50 @@ def _signed_money(x: Optional[float]) -> str:
     return f"{sign}${abs(x):,.2f}"
 
 
-def render_portfolio(math_: dict, console: Console) -> None:
+def _portfolio_specs(pf: dict) -> list[dict]:
+    specs: list[dict] = []
+    for key, h in pf.items():
+        kind, _, aid = key.partition(":")
+        specs.append({
+            "kind": kind or "stock",
+            "id": aid,
+            "name": h.get("name") or aid,
+            "symbol": h.get("symbol") or (aid.upper() if kind != "crypto" else aid),
+        })
+    return specs
+
+
+def compute_portfolio(record: bool = True) -> tuple[dict, dict, dict[str, dict]]:
+    """Fetch quotes for saved holdings -> (portfolio math, value history, quote map)."""
+    data = load_data()
+    pf = data.get("portfolio") or {}
+    specs = _portfolio_specs(pf)
+    quotes = fetch_quotes(specs) if specs else []
+    quote_map = {spec_key(q["spec"]): q for q in quotes if isinstance(q, dict) and q.get("spec")}
+    holdings: list[dict] = []
+    for key, spec in zip(pf.keys(), specs):
+        h = pf[key]
+        q = quote_map.get(spec_key(spec)) or {}
+        holdings.append({
+            "key": key,
+            "spec": spec,
+            "name": q.get("name") or h.get("name") or spec["name"],
+            "symbol": h.get("symbol") or spec.get("symbol") or spec["id"],
+            "qty": h.get("qty", 0),
+            "avg_cost": h.get("avg_cost", 0),
+            "price": safe_float(q.get("price")),
+            "change_pct": safe_float(q.get("change_pct")),
+        })
+    math_ = portfolio_math(holdings)
+    if record and math_["total_value"] > 0:
+        record_portfolio_snapshot(math_["total_value"], math_["total_cost"])
+        history = load_data().get("portfolio_history") or {}
+    else:
+        history = data.get("portfolio_history") or {}
+    return math_, history, quote_map
+
+
+def render_portfolio(math_: dict, console: Console, history: Optional[dict] = None) -> None:
     rows = math_["rows"]
     t = Table(
         title="Paper portfolio  (pretend money only)",
@@ -4009,6 +4660,95 @@ def render_portfolio(math_: dict, console: Console) -> None:
             leg.append("■ ", style=color)
             leg.append(label, style="dim")
         console.print(leg)
+    stats = portfolio_history_stats(history)
+    if stats["days"] >= 2:
+        hl = Text("  Value history  ")
+        hl.append(sparkline(stats["points"]), style="cyan")
+        hl.append(f"  {stats['days']} days  ", style="dim")
+        hl.append(f"{stats['first_date']} {fmt_price(stats['first_value'])}", style="dim")
+        hl.append(" → ", style="dim")
+        hl.append(f"{stats['last_date']} {fmt_price(stats['last_value'])}", style="dim")
+        hl.append("  ")
+        hl.append_text(change_text(stats["change_pct"], arrow=True))
+        console.print(hl)
+    console.print()
+    console.print(Text("  " + DISCLAIMER, style="dim"))
+
+
+def _portfolio_json(math_: dict, history: Optional[dict]) -> dict:
+    rows = []
+    for r in math_.get("rows") or []:
+        rows.append({
+            "key": r.get("key") or spec_key(r["spec"]),
+            "kind": r["spec"]["kind"],
+            "id": r["spec"]["id"],
+            "name": r.get("name"),
+            "symbol": r.get("symbol"),
+            "qty": safe_float(r.get("qty")),
+            "avg_cost": safe_float(r.get("avg_cost")),
+            "price": safe_float(r.get("price")),
+            "change_pct": safe_float(r.get("change_pct")),
+            "value": safe_float(r.get("value")),
+            "cost": safe_float(r.get("cost")),
+            "pnl": safe_float(r.get("pnl")),
+            "pnl_pct": safe_float(r.get("pnl_pct")),
+            "weight": safe_float(r.get("weight")),
+        })
+    return {
+        "rows": rows,
+        "total_value": safe_float(math_.get("total_value")),
+        "total_cost": safe_float(math_.get("total_cost")),
+        "total_pnl": safe_float(math_.get("total_pnl")),
+        "total_pnl_pct": safe_float(math_.get("total_pnl_pct")),
+        "today_change": safe_float(math_.get("today_change")),
+        "today_pct": safe_float(math_.get("today_pct")),
+        "history": portfolio_history_stats(history),
+        "disclaimer": DISCLAIMER,
+    }
+
+
+# ---- Alert rendering ---------------------------------------------------------
+def render_alert_banner(triggered: list[dict], console: Console) -> None:
+    if not triggered:
+        return
+    body = Text()
+    for i, alert in enumerate(triggered):
+        if i:
+            body.append("\n")
+        body.append("● ", style="bold yellow")
+        body.append(alert.get("triggered_note") or describe_alert(alert), style="bold")
+        if alert.get("triggered_price") is not None:
+            body.append(f"  — now {fmt_price(alert.get('triggered_price'))}", style="dim")
+    console.print(
+        Panel(body, title="PRICE ALERT", title_align="left", border_style="yellow", box=box.ROUNDED, padding=(0, 1))
+    )
+
+
+def render_alerts_table(alerts: list[dict], console: Console) -> None:
+    if not alerts:
+        console.print(Text("  No price alerts yet. Add one with: StockCrypto --alert AAPL above 200", style="dim"))
+        return
+    t = Table(
+        title="Price alerts",
+        title_style="bold",
+        title_justify="left",
+        box=box.ROUNDED,
+        header_style="bold",
+        pad_edge=False,
+        padding=(0, 1),
+    )
+    t.add_column("#", justify="right", style="dim")
+    t.add_column("Alert")
+    t.add_column("Status")
+    for i, alert in enumerate(alerts, 1):
+        if alert.get("triggered_at"):
+            status = Text(f"TRIGGERED {alert.get('triggered_at')}", style="bold yellow")
+            if alert.get("triggered_price") is not None:
+                status.append(f" @ {fmt_price(alert.get('triggered_price'))}", style="yellow")
+        else:
+            status = Text("watching", style="green")
+        t.add_row(str(i), describe_alert(alert), status)
+    console.print(t)
 
 
 def _prompt_line(prompt: str, allow_empty: bool = False) -> Optional[str]:
@@ -4100,6 +4840,35 @@ def add_holding_flow(spec: Optional[dict], console: Console, asset: Optional[dic
     pause()
 
 
+def _portfolio_import_flow(console: Console) -> None:
+    path = _prompt_line("Import portfolio from CSV file: ")
+    if not path:
+        return
+    try:
+        added, updated, skipped = import_portfolio_csv(path)
+    except (OSError, ValueError) as exc:
+        console.print(Text(f"Couldn't import portfolio: {exc}", style="bold red"))
+        pause()
+        return
+    console.print(Text(f"Imported portfolio: {added} added, {updated} updated, {skipped} skipped.", style="bold green"))
+    pause()
+
+
+def _portfolio_export_flow(console: Console) -> None:
+    default = BASE_DIR / "portfolio.csv"
+    path = _prompt_line(f"Save portfolio to [{default}]: ", allow_empty=True)
+    if path is None:
+        return
+    try:
+        out, count = export_portfolio_csv(path if path else str(default))
+    except OSError as exc:
+        console.print(Text(f"Couldn't export portfolio: {exc}", style="bold red"))
+        pause()
+        return
+    console.print(Text(f"Exported {count} holding(s) → {out}", style="bold green"))
+    pause()
+
+
 def flow_portfolio(console: Console) -> None:
     while True:
         data = load_data()
@@ -4121,6 +4890,7 @@ def flow_portfolio(console: Console) -> None:
                 "Paper portfolio",
                 [
                     MenuItem("Add a holding", "Pick an asset and enter how many units you own", "add"),
+                    MenuItem("Import CSV", "Load holdings from a CSV file (kind, id, qty, avg_cost)", "import"),
                     MenuItem("Back", "Return to the main menu", "back"),
                 ],
                 filterable=False,
@@ -4130,41 +4900,36 @@ def flow_portfolio(console: Console) -> None:
             if choice == "add":
                 add_holding_flow(None, console)
                 continue
+            if choice == "import":
+                _portfolio_import_flow(console)
+                continue
             return
-        specs: list[dict] = []
-        for key, h in pf.items():
-            kind, _, aid = key.partition(":")
-            specs.append(
-                {
-                    "kind": kind or "stock",
-                    "id": aid,
-                    "name": h.get("name") or aid,
-                    "symbol": h.get("symbol") or aid.upper(),
-                }
-            )
+        specs = _portfolio_specs(pf)
         try:
             with spinner(console, "Fetching live prices…"):
-                quotes = fetch_quotes(specs)
+                math_, history, quote_map = compute_portfolio()
         except Exception:
-            quotes = [{"ok": False, "price": None, "change_pct": None, "name": s.get("name")} for s in specs]
-        holdings: list[dict] = []
-        for key, spec, q in zip(pf.keys(), specs, quotes):
-            h = pf[key]
-            holdings.append(
+            holdings = [
                 {
-                    "key": key,
-                    "spec": spec,
-                    "name": q.get("name") or h.get("name") or spec["name"],
-                    "symbol": h.get("symbol") or spec.get("symbol") or spec["id"],
-                    "qty": h.get("qty", 0),
-                    "avg_cost": h.get("avg_cost", 0),
-                    "price": q.get("price"),
-                    "change_pct": q.get("change_pct"),
+                    "key": key, "spec": spec,
+                    "name": h.get("name") or spec["name"],
+                    "symbol": h.get("symbol") or spec["symbol"],
+                    "qty": h.get("qty", 0), "avg_cost": h.get("avg_cost", 0),
+                    "price": None, "change_pct": None,
                 }
-            )
-        math_ = portfolio_math(holdings)
+                for key, spec, h in zip(pf.keys(), specs, pf.values())
+            ]
+            math_ = portfolio_math(holdings)
+            history = data.get("portfolio_history") or {}
+            quote_map = {}
         console.print()
-        render_portfolio(math_, console)
+        try:
+            triggered = check_alerts(quote_map) if quote_map else []
+        except Exception:
+            triggered = []
+        if triggered:
+            render_alert_banner(triggered, console)
+        render_portfolio(math_, console, history=history)
         items: list[MenuItem] = []
         for r in math_["rows"]:
             desc = f"{fmt_qty(r['qty'])} units @ avg {fmt_price(r['avg_cost'])}  →  now {fmt_price(r['price'])}"
@@ -4172,6 +4937,8 @@ def flow_portfolio(console: Console) -> None:
             items.append(MenuItem(label, desc, r["key"], badge="★"))
         items.append(MenuItem("Add or update a holding", "Pick an asset and enter quantity + average cost", "__add__", section="Actions"))
         items.append(MenuItem("Remove a holding", "Delete the highlighted holding", "__remove__"))
+        items.append(MenuItem("Export CSV", "Save your holdings to a spreadsheet-friendly file", "__export__"))
+        items.append(MenuItem("Import CSV", "Load holdings from a CSV file (kind, id, qty, avg_cost)", "__import__"))
         items.append(MenuItem("Back", "Return to the main menu", "__back__"))
         menu = Menu(
             "Paper portfolio",
@@ -4186,6 +4953,10 @@ def flow_portfolio(console: Console) -> None:
             return
         if choice == "__add__":
             add_holding_flow(None, console)
+        elif choice == "__export__":
+            _portfolio_export_flow(console)
+        elif choice == "__import__":
+            _portfolio_import_flow(console)
         elif choice == "__remove__":
             key = menu.last_value
             fresh = load_data()
@@ -4204,6 +4975,294 @@ def flow_portfolio(console: Console) -> None:
                     raise
                 if result == "another":
                     run_pick_and_report(target.get("kind", "stock"), console)
+
+
+# ---- Price alerts flow -------------------------------------------------------
+def _prompt_and_add_alert(spec: dict, console: Console) -> None:
+    label = f"{spec.get('name') or spec.get('id')} ({spec.get('symbol') or spec.get('id')})"
+    console.print(Text(f"\nNew price alert for {label}", style="bold"))
+    console.print(Text("  above / below = a price target;  up / down = today's % move", style="dim"))
+    direction = _prompt_line("Direction (above/below/up/down): ")
+    if direction is None:
+        return
+    direction = direction.strip().lower()
+    if direction not in ALERT_DIRECTIONS:
+        console.print(Text("  Please type above, below, up or down.", style="bold red"))
+        pause()
+        return
+    if direction in ("above", "below"):
+        prompt = f"Alert when the price is {direction} ($): "
+    else:
+        prompt = f"Alert when it moves {direction} by this percent today (%): "
+    threshold = _prompt_float(prompt)
+    if threshold is None:
+        return
+    try:
+        alert = add_alert(spec, direction, threshold)
+    except ValueError as exc:
+        console.print(Text(f"Couldn't save that alert: {exc}", style="bold red"))
+        pause()
+        return
+    console.print(Text(f"✓ Alert saved: {describe_alert(alert)}", style="bold green"))
+    pause()
+
+
+def flow_alerts(console: Console) -> None:
+    while True:
+        alerts = load_data().get("alerts") or []
+        console.print()
+        render_alerts_table(alerts, console)
+        items: list[MenuItem] = []
+        for i, alert in enumerate(alerts, 1):
+            desc = "triggered" if alert.get("triggered_at") else "watching"
+            items.append(MenuItem(describe_alert(alert), desc, f"alert:{i}", section="Alerts"))
+        items.append(MenuItem("Check alerts now", "Fetch the latest prices and see what triggered", "__check__", section="Actions"))
+        items.append(MenuItem("Add an alert", "Pick an asset, then set a price or % move", "__add__"))
+        if alerts:
+            items.append(MenuItem("Remove an alert", "Delete one of your alerts", "__remove__"))
+        items.append(MenuItem("Back", "Return to the main menu", "__back__"))
+        choice = Menu(
+            "Price alerts",
+            items,
+            filterable=False,
+            inline=True,
+            help_text="↑/↓ navigate • enter select • esc back",
+        ).run()
+        if choice in (None, "__back__"):
+            return
+        if choice == "__check__":
+            with spinner(console, "Checking prices against your alerts…"):
+                triggered = check_alerts()
+            if triggered:
+                render_alert_banner(triggered, console)
+            else:
+                console.print(Text("No alerts triggered — nothing crossed its line yet.", style="dim"))
+            console.print(Text("  " + DISCLAIMER, style="dim"))
+            pause()
+        elif choice == "__add__":
+            spec = _pick_any_asset(console, "Alert — pick an asset")
+            if spec is None:
+                continue
+            try:
+                spec = resolve_spec(spec)
+            except (UnknownAsset, NetworkError) as exc:
+                console.print(Text(f"Couldn't find that asset: {exc}", style="bold red"))
+                pause()
+                continue
+            _prompt_and_add_alert(spec, console)
+        elif choice == "__remove__":
+            if not alerts:
+                continue
+            pick_items = [
+                MenuItem(describe_alert(a), "triggered" if a.get("triggered_at") else "watching", str(i))
+                for i, a in enumerate(alerts, 1)
+            ]
+            pick_items.append(MenuItem("Cancel", "Keep everything as it is", "__cancel__", section="Actions"))
+            picked = Menu(
+                "Remove which alert?", pick_items, filterable=False, inline=True,
+                help_text="↑/↓ navigate • enter select • esc back",
+            ).run()
+            if picked and picked != "__cancel__":
+                try:
+                    idx = int(picked)
+                except ValueError:
+                    idx = 0
+                removed = remove_alert(idx)
+                if removed is not None:
+                    console.print(Text(f"Removed alert: {describe_alert(removed)}", style="bold yellow"))
+                    pause()
+
+
+# ---- Daily digest ------------------------------------------------------------
+def build_digest(record: bool = True) -> dict:
+    """One-screen summary of watchlist, paper portfolio, alerts and today's movers."""
+    data = load_data()
+    wl = data.get("watchlist") or []
+    pf = data.get("portfolio") or {}
+    alerts = data.get("alerts") or []
+    pf_specs = _portfolio_specs(pf)
+    unique: list[dict] = []
+    seen: set[str] = set()
+    for spec in list(wl) + pf_specs + _active_alert_specs(alerts):
+        key = spec_key(spec)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(spec)
+    quotes = fetch_quotes(unique) if unique else []
+    quote_map = {spec_key(q["spec"]): q for q in quotes if isinstance(q, dict) and q.get("spec")}
+
+    watch_rows: list[dict] = []
+    for spec in wl:
+        q = quote_map.get(spec_key(spec)) or {}
+        watch_rows.append({
+            "name": q.get("name") or spec.get("name") or spec["id"],
+            "symbol": spec.get("symbol") or spec["id"],
+            "price": safe_float(q.get("price")),
+            "change_pct": safe_float(q.get("change_pct")),
+            "ok": bool(q.get("ok")),
+        })
+
+    holdings: list[dict] = []
+    for key, spec in zip(pf.keys(), pf_specs):
+        h = pf[key]
+        q = quote_map.get(spec_key(spec)) or {}
+        holdings.append({
+            "key": key, "spec": spec,
+            "name": q.get("name") or h.get("name") or spec["name"],
+            "symbol": h.get("symbol") or spec.get("symbol") or spec["id"],
+            "qty": h.get("qty", 0), "avg_cost": h.get("avg_cost", 0),
+            "price": safe_float(q.get("price")),
+            "change_pct": safe_float(q.get("change_pct")),
+        })
+    math_ = portfolio_math(holdings)
+    if record and math_["total_value"] > 0:
+        record_portfolio_snapshot(math_["total_value"], math_["total_cost"])
+    triggered = check_alerts(quote_map)
+
+    movers: list[dict] = []
+    for r in watch_rows:
+        if r["ok"] and r["change_pct"] is not None:
+            movers.append({
+                "name": r["name"], "symbol": r["symbol"],
+                "price": r["price"], "change_pct": r["change_pct"],
+            })
+    for r in math_["rows"]:
+        if r.get("price") is not None and r.get("change_pct") is not None:
+            movers.append({
+                "name": r.get("name") or r.get("symbol") or "?",
+                "symbol": r.get("symbol") or "",
+                "price": safe_float(r.get("price")),
+                "change_pct": safe_float(r.get("change_pct")),
+            })
+    top_up = max(movers, key=lambda r: r["change_pct"]) if movers else None
+    top_down = min(movers, key=lambda r: r["change_pct"]) if movers else None
+    fresh = load_data()
+    return {
+        "generated_at": local_now_str(),
+        "market": market_status(),
+        "watchlist": watch_rows,
+        "portfolio": math_,
+        "history": fresh.get("portfolio_history") or {},
+        "alerts_triggered": triggered,
+        "alerts_active": [a for a in (fresh.get("alerts") or []) if not a.get("triggered_at")],
+        "alerts_done": [a for a in (fresh.get("alerts") or []) if a.get("triggered_at")],
+        "top_gainer": top_up if (top_up and top_up["change_pct"] > 0.0005) else None,
+        "top_loser": top_down if (top_down and top_down["change_pct"] < -0.0005) else None,
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def render_digest(digest: dict, console: Console) -> None:
+    width = min(console.width, 100)
+    market = digest.get("market") or market_status()
+    head = Text("Daily digest", style="bold")
+    sub = Text(f"{digest.get('generated_at', local_now_str())}  ·  {market.get('detail', '')}", style="dim")
+    console.print(Panel(Text.assemble(head, "\n", sub), box=box.ROUNDED, border_style="cyan", padding=(0, 1), width=width))
+    triggered = digest.get("alerts_triggered") or []
+    if triggered:
+        render_alert_banner(triggered, console)
+
+    _rule(console, "WATCHLIST")
+    rows = digest.get("watchlist") or []
+    if rows:
+        t = Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False, padding=(0, 2), header_style="dim")
+        t.add_column("Asset")
+        t.add_column("Price", justify="right")
+        t.add_column("Today", justify="right")
+        for r in rows:
+            sym = r.get("symbol") or ""
+            label = f"{r.get('name')} ({sym})" if sym and sym != r.get("name") else (r.get("name") or "?")
+            t.add_row(label, fmt_price(r.get("price")), change_text(r.get("change_pct")))
+        console.print(t)
+    else:
+        console.print(Text("  Nothing on your watchlist yet — add assets to see them here.", style="dim"))
+
+    _rule(console, "PAPER PORTFOLIO")
+    math_ = digest.get("portfolio") or {}
+    if math_ and math_.get("rows"):
+        console.print(
+            Text.assemble(
+                "  Value ",
+                Text(fmt_price(math_.get("total_value")), style="bold"),
+                "   Cost ",
+                Text(fmt_price(math_.get("total_cost")), style="dim"),
+                "   Profit/loss ",
+                Text(
+                    f"{_signed_money(math_.get('total_pnl'))} ({fmt_pct(math_.get('total_pnl_pct'))})",
+                    style=change_style(math_.get("total_pnl_pct")),
+                ),
+                "   Today ",
+                Text(fmt_pct(math_.get("today_pct")), style=change_style(math_.get("today_pct"))),
+            )
+        )
+        for r in math_.get("rows") or []:
+            sym = r.get("symbol") or ""
+            name = r.get("name") or sym or "?"
+            label = f"{name} ({sym})" if sym and sym != name else name
+            line = Text("  • ")
+            line.append(label)
+            line.append(f"  {fmt_qty(r.get('qty', 0))} @ {fmt_price(r.get('avg_cost'))} → {fmt_price(r.get('price'))}  ")
+            line.append_text(change_text(r.get("change_pct")))
+            line.append(" today", style="dim")
+            console.print(line)
+        stats = portfolio_history_stats(digest.get("history"))
+        if stats["days"] >= 2:
+            hl = Text("  History  ")
+            hl.append(sparkline(stats["points"]), style="cyan")
+            hl.append(f"  {stats['days']} days  ", style="dim")
+            hl.append_text(change_text(stats["change_pct"], arrow=True))
+            console.print(hl)
+    else:
+        console.print(Text("  No pretend holdings yet — add some in Portfolio.", style="dim"))
+
+    _rule(console, "ALERTS")
+    active = digest.get("alerts_active") or []
+    done = digest.get("alerts_done") or []
+    if active:
+        for alert in active[:8]:
+            console.print(Text(f"  ● {describe_alert(alert)}", style="dim"))
+        if len(active) > 8:
+            console.print(Text(f"  ... and {len(active) - 8} more", style="dim"))
+    if done:
+        for alert in done[:5]:
+            line = Text("  ✓ ", style="yellow")
+            line.append(describe_alert(alert), style="dim")
+            line.append(f"  triggered {alert.get('triggered_at')}", style="dim")
+            console.print(line)
+        if len(done) > 5:
+            console.print(Text(f"  ... and {len(done) - 5} more triggered", style="dim"))
+    if not active and not done and not triggered:
+        console.print(Text("  No active price alerts.", style="dim"))
+
+    _rule(console, "WHAT MOVED TODAY  (your assets)")
+    gain, lose = digest.get("top_gainer"), digest.get("top_loser")
+    if gain or lose:
+        if gain:
+            line = Text("  Biggest gainer  ")
+            line.append(f"{gain.get('name')} ({gain.get('symbol')}) ", style="bold")
+            line.append_text(change_text(gain.get("change_pct"), arrow=True))
+            line.append(f"  {fmt_price(gain.get('price'))}", style="dim")
+            console.print(line)
+        if lose:
+            line = Text("  Biggest loser   ")
+            line.append(f"{lose.get('name')} ({lose.get('symbol')}) ", style="bold")
+            line.append_text(change_text(lose.get("change_pct"), arrow=True))
+            line.append(f"  {fmt_price(lose.get('price'))}", style="dim")
+            console.print(line)
+    else:
+        console.print(Text("  Not enough live prices to call a mover today.", style="dim"))
+
+    console.print()
+    console.print(Text(DISCLAIMER, style="dim"))
+
+
+def flow_digest(console: Console) -> None:
+    with spinner(console, "Putting your digest together…"):
+        digest = build_digest()
+    render_digest(digest, console)
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        pause()
 
 
 # ---- Live ticker -------------------------------------------------------------
@@ -4521,13 +5580,20 @@ def flow_about(console: Console) -> None:
     lines.append("Data sources (no API keys needed)\n", style="bold")
     lines.append("  • Crypto: CoinGecko public API, alternative.me Fear & Greed index, Google News headlines\n")
     lines.append("  • Stocks: Yahoo Finance (via yfinance, with Yahoo chart API and Stooq fallbacks)\n")
-    lines.append("  • Market indexes: Yahoo Finance\n\n")
+    lines.append("  • Market indexes and currency rates: Yahoo Finance\n\n")
     lines.append("Good to know\n", style="bold")
     lines.append("  • Prices can be delayed by a few minutes (crypto) or up to 15–20 minutes (stocks).\n")
     lines.append("  • Everything is plain-English explanation and arithmetic on past prices — no predictions.\n")
+    lines.append("  • The header shows whether the US stock market is open, closed, pre-market or after-hours.\n")
     lines.append("  • Lookups are cached for 10 minutes so repeat views are instant; --offline uses only saved data.\n")
+    lines.append("  • Watchlist and portfolio prices are fetched in parallel, with polite retries on hiccups.\n")
+    lines.append("  • Daily digest (--digest) sums up your watchlist, paper portfolio, alerts and movers in one screen.\n")
+    lines.append("  • Price alerts (--alert) flag when a price or today's % move crosses your line.\n")
+    lines.append("  • Portfolio value history is saved once a day for a simple sparkline.\n")
+    lines.append("  • Watchlist and portfolio can be exported/imported as CSV (--export-watchlist, --import-watchlist, etc.).\n")
+    lines.append("  • Non-USD stocks show a rough USD equivalent using a cached daily exchange rate.\n")
     lines.append("  • Old cache files are cleared after 30 days of not being used.\n")
-    lines.append("  • Your watchlist, paper portfolio and recent lookups live in data.json next to the script.\n")
+    lines.append("  • Your watchlist, paper portfolio, alerts, value history and recent lookups live in data.json next to the script.\n")
     lines.append("  • Saved reports go to the reports\\ folder.\n\n")
     lines.append(DISCLAIMER + "\n", style="bold yellow")
     lines.append("This app is for learning and curiosity. It is not a recommendation to buy or sell anything.")
@@ -4738,6 +5804,7 @@ def flow_after_report(asset: dict, m: dict, console: Console) -> str:
                 "watch",
             ),
             MenuItem("Add to portfolio", "Record pretend units you own", "portfolio"),
+            MenuItem("Set price alert", "Get flagged when this price or today's move crosses a line", "alert"),
             MenuItem("Save report (.txt)", "Plain-text copy saved in the reports folder", "save_txt"),
             MenuItem("Save HTML report", "A self-contained page with a chart, saved in the reports folder", "save_html"),
             MenuItem("Save history CSV", "1 year of daily prices for spreadsheets", "save_csv"),
@@ -4767,6 +5834,8 @@ def flow_after_report(asset: dict, m: dict, console: Console) -> str:
             pause()
         elif choice == "portfolio":
             add_holding_flow(spec, console, asset=asset)
+        elif choice == "alert":
+            _prompt_and_add_alert(spec, console)
         elif choice.startswith("save_"):
             kind = choice.split("_", 1)[1]
             try:
@@ -4847,8 +5916,7 @@ def flow_compare(console: Console, prefill: Optional[dict] = None) -> None:
             continue
         try:
             with spinner(console, "Fetching both assets…"):
-                a1 = load_asset(resolve_spec(first))
-                a2 = load_asset(resolve_spec(second))
+                a1, a2 = fetch_assets_parallel([resolve_spec(first), resolve_spec(second)])
         except UnknownAsset as exc:
             console.print(Text(f"Couldn't find one of those assets ({exc}) — try again.", style="bold red"))
             pause()
@@ -4889,19 +5957,21 @@ def main_menu() -> Optional[str]:
     base = [
         MenuItem("Crypto", "Look up a coin — price, trend, risk and plain-English summary", "crypto"),
         MenuItem("Stock", "Look up a company — price, fundamentals and plain-English summary", "stock"),
+        MenuItem("Daily digest", "Your watchlist, portfolio, alerts and movers in one screen", "digest"),
         MenuItem("Market overview", "Crypto market, fear & greed, movers and the big stock indexes", "overview"),
         MenuItem("Compare", "Put two assets head-to-head — returns, risk, correlation", "compare"),
         MenuItem("Watchlist", "Your saved assets with live prices", "watchlist"),
         MenuItem("Portfolio", "Your pretend holdings — total value, profit/loss, allocation", "portfolio"),
-        MenuItem("More...", "Show extra tools — live ticker, glossary, about", "__more__"),
+        MenuItem("More...", "Show extra tools — price alerts, live ticker, glossary, about", "__more__"),
     ]
     expanded = base[:-1] + [
+        MenuItem("Price alerts", "Get flagged when a price or daily move crosses your line", "alerts"),
         MenuItem("Live ticker", "Watch one price refresh every minute in the terminal", "live"),
         MenuItem("Glossary", "Plain-English explanations of investing jargon", "glossary"),
         MenuItem("About & disclaimer", "Version, data sources and the fine print", "about"),
     ]
     return Menu(
-        f"{APP_NAME} {VERSION}",
+        f"{APP_NAME} {VERSION}  ·  {market_status()['short']}",
         base,
         filterable=False,
         expanded_items=expanded,
@@ -4917,6 +5987,10 @@ def interactive_main(console: Console) -> int:
         try:
             if choice in ("crypto", "stock"):
                 run_pick_and_report(choice, console)
+            elif choice == "digest":
+                flow_digest(console)
+            elif choice == "alerts":
+                flow_alerts(console)
             elif choice == "overview":
                 flow_overview(console)
             elif choice == "compare":
@@ -5060,8 +6134,13 @@ def flow_direct(text: str, console: Console) -> int:
 
 def flow_compare_direct(a_text: str, b_text: str, console: Console) -> int:
     try:
-        a1 = _load_direct(a_text, console)
-        a2 = _load_direct(b_text, console)
+        # Both lookups are independent, so fetch them at the same time.
+        sink = make_console(file=io.StringIO(), force_terminal=False)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_load_direct, a_text, sink)
+            f2 = pool.submit(_load_direct, b_text, sink)
+            a1 = f1.result()
+            a2 = f2.result()
     except UnknownAsset as exc:
         console.print(
             Text(
@@ -5090,14 +6169,17 @@ def flow_compare_direct(a_text: str, b_text: str, console: Console) -> int:
 def _asset_json(asset: dict, m: dict) -> dict:
     returns = m.get("returns") or {}
     bench_returns = m.get("bench_returns") or {}
+    currency = asset.get("currency") or "USD"
+    price = safe_float(asset.get("price"))
     return {
         "name": asset.get("name") or asset.get("symbol") or "",
         "symbol": asset.get("symbol") or "",
         "kind": asset.get("kind") or "stock",
         "id": asset.get("id") or "",
-        "price": safe_float(asset.get("price")),
+        "price": price,
+        "price_usd": convert_to_usd(price, currency),
         "change_pct": safe_float(asset.get("change_pct")),
-        "currency": asset.get("currency") or "USD",
+        "currency": currency,
         "exchange": asset.get("exchange") or "",
         "source": asset.get("source") or "",
         "fetched_at": asset.get("fetched_at") or "",
@@ -5136,6 +6218,50 @@ def _run_json(args: Any) -> int:
     """Machine-readable output for scripts: one JSON document on stdout."""
     sink = make_console(file=io.StringIO(), force_terminal=False)
     try:
+        if args.export_watchlist:
+            out, count = export_watchlist_csv(args.export_watchlist)
+            payload = {"exported": count, "path": str(out), "disclaimer": DISCLAIMER}
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.import_watchlist:
+            added, skipped = import_watchlist_csv(args.import_watchlist)
+            payload = {"added": added, "skipped": skipped, "disclaimer": DISCLAIMER}
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.export_portfolio:
+            out, count = export_portfolio_csv(args.export_portfolio)
+            payload = {"exported": count, "path": str(out), "disclaimer": DISCLAIMER}
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.import_portfolio:
+            added, updated, skipped = import_portfolio_csv(args.import_portfolio)
+            payload = {"added": added, "updated": updated, "skipped": skipped, "disclaimer": DISCLAIMER}
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.digest:
+            print(json.dumps(build_digest(), ensure_ascii=False, indent=2))
+            return 0
+        if args.portfolio:
+            math_, history, _qm = compute_portfolio()
+            print(json.dumps(_portfolio_json(math_, history), ensure_ascii=False, indent=2))
+            return 0
+        if args.alert:
+            cmd = str(args.alert[0]).strip().lower()
+            if cmd == "list":
+                payload = {"alerts": load_data().get("alerts") or [], "disclaimer": DISCLAIMER}
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            if cmd == "check":
+                triggered = check_alerts()
+                payload = {
+                    "triggered": triggered,
+                    "alerts": load_data().get("alerts") or [],
+                    "disclaimer": DISCLAIMER,
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            sys.stderr.write("Error: --json --alert supports 'list' or 'check'.\n")
+            return 2
         if args.overview:
             data, stale_at = fetch_overview()
             if stale_at is not None:
@@ -5146,8 +6272,11 @@ def _run_json(args: Any) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
         if args.compare:
-            a1 = _load_direct(args.compare[0], sink)
-            a2 = _load_direct(args.compare[1], sink)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_load_direct, args.compare[0], sink)
+                f2 = pool.submit(_load_direct, args.compare[1], sink)
+                a1 = f1.result()
+                a2 = f2.result()
             res = compare_assets(a1, a2)
             payload = {
                 "a": _asset_json(a1, analyze(a1, None)),
@@ -5178,10 +6307,78 @@ def _run_json(args: Any) -> int:
     except NetworkError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return 1
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
     except _Quit:
         return 0
-    sys.stderr.write("Error: --json needs an asset, --compare A B, or --overview.\n")
+    sys.stderr.write("Error: --json needs an asset, --compare A B, --overview, --digest, --portfolio or --alert list/check.\n")
     return 2
+
+
+def run_alert_cli(tokens: list[str], console: Console) -> int:
+    """Handle `--alert ...` from the command line: add, list, check, remove."""
+    tokens = [str(t) for t in (tokens or []) if str(t).strip()]
+    if not tokens:
+        console.print(Text("Usage: StockCrypto --alert AAPL above 200 | --alert list | --alert check | --alert remove N", style="dim"))
+        return 2
+    cmd = tokens[0].strip().lower()
+    if cmd == "list":
+        render_alerts_table(load_data().get("alerts") or [], console)
+        console.print(Text("  " + DISCLAIMER, style="dim"))
+        return 0
+    if cmd == "check":
+        with spinner(console, "Checking prices against your alerts…"):
+            triggered = check_alerts()
+        render_alerts_table(load_data().get("alerts") or [], console)
+        if triggered:
+            render_alert_banner(triggered, console)
+        else:
+            console.print(Text("No alerts triggered — nothing crossed its line yet.", style="dim"))
+        console.print(Text("  " + DISCLAIMER, style="dim"))
+        return 0
+    if cmd == "remove":
+        if len(tokens) < 2:
+            console.print(Text("Which alert number? Example: StockCrypto --alert remove 1", style="bold red"))
+            return 2
+        try:
+            index = int(tokens[1])
+        except ValueError:
+            console.print(Text("Alert number must be a whole number.", style="bold red"))
+            return 2
+        removed = remove_alert(index)
+        if removed is None:
+            console.print(Text(f"There's no alert #{index}. Run 'StockCrypto --alert list' to see them.", style="bold red"))
+            return 1
+        console.print(Text(f"Removed alert: {describe_alert(removed)}", style="bold yellow"))
+        console.print(Text("  " + DISCLAIMER, style="dim"))
+        return 0
+    if cmd == "add":
+        tokens = tokens[1:]
+    if len(tokens) < 3:
+        console.print(
+            Text("To add an alert: StockCrypto --alert AAPL above 200  (direction: above, below, up or down)", style="bold red")
+        )
+        return 2
+    asset_text, direction, value_text = tokens[0], tokens[1].strip().lower(), tokens[2]
+    if direction not in ALERT_DIRECTIONS:
+        console.print(Text(f"Direction must be one of: {', '.join(ALERT_DIRECTIONS)}", style="bold red"))
+        return 2
+    try:
+        threshold = float(value_text.replace(",", "").replace("$", "").replace("%", ""))
+    except ValueError:
+        console.print(Text(f"'{value_text}' doesn't look like a number.", style="bold red"))
+        return 2
+    try:
+        spec = resolve_spec(resolve_direct(asset_text))
+        alert = add_alert(spec, direction, threshold)
+    except (UnknownAsset, NetworkError, ValueError) as exc:
+        console.print(Text(f"Couldn't add that alert: {exc}", style="bold red"))
+        return 1
+    console.print(Text(f"Alert saved: {describe_alert(alert)}", style="bold green"))
+    console.print(Text("Check it any time with: StockCrypto --alert check", style="dim"))
+    console.print(Text("  " + DISCLAIMER, style="dim"))
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -5195,9 +6392,15 @@ def build_parser() -> argparse.ArgumentParser:
             "  StockCrypto bitcoin          report for Bitcoin\n"
             "  StockCrypto --compare AAPL bitcoin\n"
             "  StockCrypto --overview       market overview\n"
+            "  StockCrypto --digest         your daily digest: watchlist, portfolio, alerts, movers\n"
+            "  StockCrypto --portfolio      paper portfolio summary and value history\n"
+            "  StockCrypto --alert AAPL above 200   add a price alert\n"
+            "  StockCrypto --alert check    check your alerts against the latest prices\n"
             "  StockCrypto --live ethereum  live ticker (refreshes every 60s by default)\n"
             "  StockCrypto --live AAPL --interval 30   refresh every 30 seconds\n"
             "  StockCrypto --json AAPL      report as JSON for scripts\n"
+            "  StockCrypto --export-watchlist watchlist.csv   save watchlist to CSV\n"
+            "  StockCrypto --import-portfolio portfolio.csv   load holdings from CSV\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -5205,13 +6408,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="store_true", help="show version and exit")
     parser.add_argument("--offline", action="store_true", help="use saved data only — no internet requests")
     parser.add_argument("--overview", action="store_true", help="print the market overview and exit")
+    parser.add_argument("--digest", action="store_true", help="print your daily digest (watchlist, portfolio, alerts, movers) and exit")
+    parser.add_argument("--portfolio", action="store_true", help="print your paper portfolio summary and exit")
+    parser.add_argument(
+        "--alert", nargs="+", metavar="ARG",
+        help="price alerts: '--alert AAPL above 200', '--alert list', '--alert check', '--alert remove N'",
+    )
+    parser.add_argument("--export-watchlist", metavar="FILE", help="save your watchlist to a CSV file and exit")
+    parser.add_argument("--import-watchlist", metavar="FILE", help="add assets to your watchlist from a CSV file and exit")
+    parser.add_argument("--export-portfolio", metavar="FILE", help="save your paper portfolio to a CSV file and exit")
+    parser.add_argument("--import-portfolio", metavar="FILE", help="load holdings into your paper portfolio from a CSV file and exit")
     parser.add_argument("--compare", nargs=2, metavar=("ASSET_A", "ASSET_B"), help="compare two assets")
     parser.add_argument("--live", metavar="ASSET", help="live ticker for one asset")
     parser.add_argument(
         "--interval", type=float, default=60.0, metavar="SECONDS",
         help="live ticker refresh interval in seconds (default 60)",
     )
-    parser.add_argument("--json", action="store_true", help="print JSON instead of the terminal report (with an asset, --compare or --overview)")
+    parser.add_argument(
+        "--json", action="store_true",
+        help="print JSON instead of the terminal report (with an asset, --compare, --overview, --digest, --portfolio, --alert, or CSV flags)",
+    )
     parser.add_argument("--no-color", action="store_true", help="turn off colours")
     return parser
 
@@ -5232,6 +6448,58 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _run_json(args)
     console = make_console()
     try:
+        if args.export_watchlist:
+            try:
+                out, count = export_watchlist_csv(args.export_watchlist)
+            except OSError as exc:
+                console.print(Text(f"Couldn't export watchlist: {exc}", style="bold red"))
+                return 1
+            console.print(Text(f"Exported {count} watchlist asset(s) → {out}", style="bold green"))
+            return 0
+        if args.import_watchlist:
+            try:
+                added, skipped = import_watchlist_csv(args.import_watchlist)
+            except (OSError, ValueError) as exc:
+                console.print(Text(f"Couldn't import watchlist: {exc}", style="bold red"))
+                return 1
+            console.print(Text(f"Imported {added} watchlist asset(s), skipped {skipped}.", style="bold green"))
+            return 0
+        if args.export_portfolio:
+            try:
+                out, count = export_portfolio_csv(args.export_portfolio)
+            except OSError as exc:
+                console.print(Text(f"Couldn't export portfolio: {exc}", style="bold red"))
+                return 1
+            console.print(Text(f"Exported {count} holding(s) → {out}", style="bold green"))
+            return 0
+        if args.import_portfolio:
+            try:
+                added, updated, skipped = import_portfolio_csv(args.import_portfolio)
+            except (OSError, ValueError) as exc:
+                console.print(Text(f"Couldn't import portfolio: {exc}", style="bold red"))
+                return 1
+            console.print(
+                Text(f"Imported portfolio: {added} added, {updated} updated, {skipped} skipped.", style="bold green")
+            )
+            return 0
+        if args.digest:
+            with spinner(console, "Putting your digest together…"):
+                digest = build_digest()
+            render_digest(digest, console)
+            return 0
+        if args.portfolio:
+            with spinner(console, "Fetching your paper portfolio…"):
+                math_, history, _qm = compute_portfolio()
+            if not math_["rows"]:
+                console.print(
+                    Text("Your paper portfolio is empty — add holdings from the interactive Portfolio menu.", style="dim")
+                )
+                console.print(Text(DISCLAIMER, style="dim"))
+                return 0
+            render_portfolio(math_, console, history=history)
+            return 0
+        if args.alert:
+            return run_alert_cli(args.alert, console)
         if args.overview:
             try:
                 with spinner(console, "Gathering the market picture…"):
