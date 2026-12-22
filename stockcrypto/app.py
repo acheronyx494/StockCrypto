@@ -1738,8 +1738,16 @@ def range_bar(price: Optional[float], low: Optional[float], high: Optional[float
     return "─" * idx + "●" + "─" * (width - 1 - idx)
 
 
-def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title: str = "") -> str:
-    """Draw one continuous price line, coloured by its overall direction."""
+def plot_chart(
+    closes: Iterable[float],
+    width: int = 62,
+    height: int = 11,
+    title: str = "",
+    *,
+    time_labels: Optional[tuple[str, str, str]] = None,
+    current_price: Optional[float] = None,
+) -> str:
+    """Draw a continuous price line, optionally with live-ticker axes and marker."""
     try:
         import plotext as plt
     except Exception:
@@ -1748,11 +1756,25 @@ def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title
         vals = [float(v) for v in closes]
         if len(vals) < 2 or not all(math.isfinite(v) and v > 0 for v in vals):
             return ""
+        marker_price = safe_float(current_price)
+        if marker_price is not None and (not math.isfinite(marker_price) or marker_price <= 0):
+            marker_price = None
         plt.clf()
         direction = "green" if vals[-1] > vals[0] else "red" if vals[-1] < vals[0] else "white"
-        # Keep the history as one series on one shared scale. Separate
-        # two-point series can produce inconsistent scaling and broken lines.
-        plt.plot(list(range(len(vals))), vals, color=direction, marker="braille")
+        xs = list(range(len(vals)))
+        plt.plot(xs, vals, color=direction, marker="braille")
+        if time_labels:
+            middle = (len(vals) - 1) / 2
+            plt.xticks([0, middle, len(vals) - 1], list(time_labels))
+        if marker_price is not None:
+            plt.scatter([len(vals) - 1], [marker_price], color="yellow", marker="●")
+        low = min(min(vals), marker_price) if marker_price is not None else min(vals)
+        high = max(max(vals), marker_price) if marker_price is not None else max(vals)
+        spread = high - low
+        # Scale to the observed move, not a broad zero-based range. A small
+        # absolute floor keeps flat/near-flat series from collapsing to one row.
+        padding = max(spread * 0.12, max(abs(low), abs(high)) * 0.0005, 0.01)
+        plt.ylim(max(0.0, low - padding), high + padding)
         plt.title(title)
         plt.plotsize(max(30, width), height)
         plt.theme("dark")
@@ -3891,16 +3913,29 @@ def render_live_frame(
         console.print(row)
     chart_values = (history or [])[-120:]
     if len(chart_values) >= 2:
-        chart_title = "Recent price history · " + ("hourly · 24h" if spec.get("kind") == "crypto" else "5-minute · today")
+        is_crypto = spec.get("kind") == "crypto"
+        chart_title = "Recent price history · " + ("hourly · 24h" if is_crypto else "5-minute · today")
+        chart_current = price if price is not None and math.isfinite(price) and price > 0 else chart_values[-1]
+        period_high = max(max(chart_values), chart_current)
+        period_low = min(min(chart_values), chart_current)
+        range_line = Text("  HIGH ", style="dim")
+        range_line.append(fmt_price(period_high), style="bold green")
+        range_line.append("    LOW ", style="dim")
+        range_line.append(fmt_price(period_low), style="bold red")
+        range_line.append("    NOW ", style="dim")
+        range_line.append(fmt_price(chart_current), style="bold yellow")
         chart = plot_chart(
             chart_values,
             width=max(30, min(console.width - 18, 60)),
             height=8,
             title=chart_title,
+            time_labels=("24h ago", "12h ago", "Now") if is_crypto else ("Today", "Midday", "Now"),
+            current_price=chart_current,
         )
         if chart:
             console.print()
             console.print(Text("  PRICE HISTORY", style="bold"))
+            console.print(range_line)
             console.print(chart, markup=False, highlight=False)
     if tick.get("stale"):
         console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))

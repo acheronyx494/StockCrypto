@@ -198,9 +198,13 @@ check("report ends with disclaimer", txt.strip().splitlines()[-1] == "Not financ
 
 print("== directional chart colours ==")
 _plot_calls = []
+_scatter_calls, _x_ticks, _y_limits = [], [], []
 _fake_plotext = types.SimpleNamespace(
     clf=lambda: None,
     plot=lambda xs, ys, **kwargs: _plot_calls.append((list(xs), list(ys), dict(kwargs))),
+    scatter=lambda xs, ys, **kwargs: _scatter_calls.append((list(xs), list(ys), dict(kwargs))),
+    xticks=lambda ticks, labels: _x_ticks.append((list(ticks), list(labels))),
+    ylim=lambda low, high: _y_limits.append((low, high)),
     title=lambda value: None,
     plotsize=lambda width, height: None,
     theme=lambda value: None,
@@ -209,10 +213,16 @@ _fake_plotext = types.SimpleNamespace(
 _orig_plotext = sys.modules.get("plotext")
 sys.modules["plotext"] = _fake_plotext
 try:
-    _chart = sc.plot_chart([10, 12, 9, 9, 11], title="TEST")
-    check("chart plots each adjacent move separately", len(_plot_calls) == 4, _plot_calls)
-    check("chart colours rises green, falls red, flats neutral", [p[2].get("color") for p in _plot_calls] == ["green", "red", "white", "green"], _plot_calls)
-    check("chart retains braille markers", all(p[2].get("marker") == "braille" for p in _plot_calls) and _chart == "fake-chart")
+    _chart = sc.plot_chart(
+        [10, 12, 9, 9, 11], title="TEST",
+        time_labels=("24h ago", "12h ago", "Now"), current_price=11.5,
+    )
+    check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [0, 1, 2, 3, 4] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
+    check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
+    check("chart keeps braille line and current-price marker", _plot_calls[0][2].get("marker") == "braille" and _scatter_calls == [([4], [11.5], {"color": "yellow", "marker": "●"})], _scatter_calls)
+    check("chart has relative time-axis labels", _x_ticks == [([0, 2.0, 4], ["24h ago", "12h ago", "Now"])], _x_ticks)
+    check("chart uses padded local price range", len(_y_limits) == 1 and _y_limits[0][0] < 9 and _y_limits[0][1] > 12, _y_limits)
+    check("chart output generated", _chart == "fake-chart")
 finally:
     if _orig_plotext is None:
         sys.modules.pop("plotext", None)
@@ -345,7 +355,7 @@ finally:
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
-check("live ticker includes price history chart", "PRICE HISTORY" in lt, lt[-400:])
+check("live ticker includes price history chart", "PRICE HISTORY" in lt and "HIGH" in lt and "LOW" in lt and "NOW" in lt and "Today" in lt, lt[-500:])
 check("interval label", sc._interval_label(60) == "every minute" and sc._interval_label(30) == "every 30s" and sc._interval_label(120) == "every 2 min")
 check("cli interval default 60", sc.build_parser().parse_args(["--live", "AAPL"]).interval == 60.0)
 check("cli interval override", sc.build_parser().parse_args(["--live", "AAPL", "--interval", "15"]).interval == 15.0)
