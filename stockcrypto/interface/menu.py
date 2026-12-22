@@ -53,6 +53,7 @@ class Menu:
         inline: bool = True,
         keys: Optional[Iterable[str]] = None,
         out: Optional[Any] = None,
+        key_reader: Optional[Callable[[], str]] = None,
     ) -> None:
         self.title = title
         self.inline = inline
@@ -67,6 +68,7 @@ class Menu:
         self.custom_item_factory = custom_item_factory
         self.keys = iter(keys) if keys is not None else None
         self.out = out
+        self.key_reader = key_reader or read_key
         self.filter = ""
         self.cursor = 0
         self.expanded = False
@@ -238,7 +240,7 @@ class Menu:
         try:
             while True:
                 self._draw(out)
-                key = next(self.keys, "ctrl_c") if self.keys is not None else read_key()
+                key = next(self.keys, "ctrl_c") if self.keys is not None else self.key_reader()
                 if key in ("ctrl_c", "esc"):
                     return None
                 if key == "up" or (key == "k" and not self.filterable):
