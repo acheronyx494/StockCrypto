@@ -12,14 +12,14 @@ if command -v python3 >/dev/null 2>&1; then
 elif command -v python >/dev/null 2>&1; then
     PY=python
 else
-    echo "Couldn't find Python. Install Python 3.10 or newer first:"
+    echo "Couldn't find Python. Install Python 3.12 or newer first:"
     echo "  macOS:  brew install python   (or https://www.python.org/downloads/)"
     echo "  Ubuntu: sudo apt install python3 python3-venv python3-pip"
     exit 1
 fi
 
-if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
-    echo "StockCrypto needs Python 3.10 or newer, but $PY is older than that."
+if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
+    echo "StockCrypto needs Python 3.12 or newer, but $PY is older than that."
     echo "Install a newer Python and run ./install.sh again."
     exit 1
 fi

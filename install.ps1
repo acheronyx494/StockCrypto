@@ -14,7 +14,7 @@ function Find-Python {
     foreach ($c in $candidates) {
         $cmd = Get-Command $c.Exe -ErrorAction SilentlyContinue
         if (-not $cmd) { continue }
-        & $c.Exe @($c.Args) -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" *> $null
+        & $c.Exe @($c.Args) -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $c }
     }
     return $null
@@ -22,7 +22,7 @@ function Find-Python {
 
 $py = Find-Python
 if (-not $py) {
-    Write-Host "Couldn't find Python 3.10 or newer." -ForegroundColor Red
+    Write-Host "Couldn't find Python 3.12 or newer." -ForegroundColor Red
     Write-Host "Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'),"
     Write-Host "then run this script again."
     exit 1

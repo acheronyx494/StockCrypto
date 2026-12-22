@@ -6,7 +6,7 @@ python -c "import sys" >nul 2>nul
 if not errorlevel 1 goto use_python
 py -3 -c "import sys" >nul 2>nul
 if not errorlevel 1 goto use_py
-echo StockCrypto needs Python 3.10 or newer, but I couldn't find it.
+echo StockCrypto needs Python 3.12 or newer, but I couldn't find it.
 echo Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
 echo Or run install.ps1 in this folder, then try again.
 exit /b 1
