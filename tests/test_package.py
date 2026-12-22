@@ -41,6 +41,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"new": True})
             self.assertEqual(list(Path(root).glob("*.tmp")), [])
 
+
 class ProviderTests(unittest.TestCase):
     def test_offline_request_never_calls_network(self):
         with patch("stockcrypto.providers.http.requests.get") as request:
@@ -71,7 +72,7 @@ class AnalysisTests(unittest.TestCase):
 
     def test_period_return_rejects_invalid_window(self):
         import pandas as pd
-        self.assertIsNone(period_return(pd.Series([1.0, 1.1]), 0)
+        self.assertIsNone(period_return(pd.Series([1.0, 1.1]), 0))
 
 
 
