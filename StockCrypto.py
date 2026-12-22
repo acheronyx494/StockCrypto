@@ -62,7 +62,7 @@ except ImportError as _exc:  # pragma: no cover
 # Constants
 # ---------------------------------------------------------------------------
 APP_NAME = "StockCrypto"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
@@ -3584,12 +3584,7 @@ def render_report(asset: dict, m: dict, console: Console, *, show_chart: bool = 
         table.add_row(row["date"], fmt_price(row["close"]), change_text(row["change"]))
     console.print(table)
 
-    # ---- WHAT THIS MEANS ----
     console.print()
-    console.print(Panel(
-        Text(m["summary"]), title="WHAT THIS MEANS", title_align="left",
-        border_style="cyan", box=box.ROUNDED, padding=(0, 1), width=width,
-    ))
     console.print(Text(DISCLAIMER, style="dim"))
 
 
@@ -3812,7 +3807,6 @@ def build_html(asset: dict, m: dict) -> str:
   li {{ margin: 6px 0; }}
   .news li {{ margin: 10px 0; }}
   .mc {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 14px 16px; }}
-  .summary {{ background: #12261e; border: 1px solid #238636; border-radius: 12px; padding: 16px 18px; font-size: 15.5px; }}
   footer {{ margin-top: 28px; color: #8b949e; font-size: 12.5px; border-top: 1px solid #21262d; padding-top: 14px; }}
   .two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }}
   @media (max-width: 760px) {{ .two {{ grid-template-columns: 1fr; }} .hero .price {{ font-size: 32px; }} }}
@@ -3857,9 +3851,6 @@ def build_html(asset: dict, m: dict) -> str:
   {news_html}
 
   {mc_html}
-
-  <h2>What this means</h2>
-  <div class="summary">{_html.escape(m['summary'])}</div>
 
   <h2>Last 10 days</h2>
   <table>
@@ -4254,17 +4245,6 @@ def render_compare(a: dict, b: dict, res: dict, console: Console) -> None:
             )
         )
     console.print()
-    console.print(
-        Panel(
-            Text(res["verdict"]),
-            title="WHAT THIS MEANS",
-            title_align="left",
-            border_style="cyan",
-            box=box.ROUNDED,
-            padding=(0, 1),
-            width=width,
-        )
-    )
     console.print(Text(DISCLAIMER, style="dim"))
 
 

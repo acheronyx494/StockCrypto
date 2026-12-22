@@ -190,8 +190,11 @@ buf = io.StringIO()
 con = Console(file=buf, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 sc.render_report(asset, m, con)
 txt = buf.getvalue()
-for h in ["QUICK LOOK", "PERFORMANCE", "TREND", "RISK", "FUNDAMENTALS", "NEWS", "CHART", "POSSIBLE 30-DAY RANGE", "LAST 10 DAYS", "WHAT THIS MEANS", "Not financial advice"]:
+for h in ["QUICK LOOK", "PERFORMANCE", "TREND", "RISK", "FUNDAMENTALS", "NEWS", "CHART", "POSSIBLE 30-DAY RANGE", "LAST 10 DAYS", "Not financial advice"]:
     check(f"report has {h}", h in txt)
+check("report has no WHAT THIS MEANS", "WHAT THIS MEANS" not in txt and "What this means" not in txt)
+check("report has no summary text", m["summary"] not in txt)
+check("report ends with disclaimer", txt.strip().splitlines()[-1] == "Not financial advice — prices can be delayed or wrong.")
 check("report has name", "Test Corp (TEST)" in txt)
 check("report has news", "Test headline" in txt)
 text_export = sc.report_to_text(asset, m)
@@ -202,6 +205,7 @@ check("html svg", "<svg" in html and "<polyline" in html)
 check("html name", "Test Corp" in html)
 check("html disclaimer", "Not financial advice" in html)
 check("html news", "Test headline" in html)
+check("html has no What this means", "What this means" not in html and ".summary" not in html)
 
 crypto_asset = make_asset(kind="crypto", name="Testcoin", symbol="TST", chg=-0.03)
 crypto_asset["fundamentals"] = {"market_cap": 2e11, "rank": 3, "volume_24h": 5e9, "circulating": 1e8, "max_supply": 2e8, "ath": 500.0, "ath_change_pct": -0.5}
@@ -239,8 +243,9 @@ buf3 = io.StringIO()
 con3 = Console(file=buf3, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 sc.render_compare(a, b, res, con3)
 ct3 = buf3.getvalue()
-for h in ["GROWTH OF $100", "HEAD TO HEAD", "WHAT THIS MEANS", "Daily correlation", "Not financial advice"]:
+for h in ["GROWTH OF $100", "HEAD TO HEAD", "Daily correlation", "Not financial advice"]:
     check(f"compare has {h}", h in ct3)
+check("compare has no WHAT THIS MEANS", "WHAT THIS MEANS" not in ct3 and "What this means" not in ct3)
 
 print("== overview render ==")
 ov = {
@@ -727,10 +732,10 @@ finally:
     sc.OFFLINE = False
 
 # ---------------------------------------------------------------------------
-# Tests for 1.2.0 features (all offline / monkeypatched)
+# Tests for 1.2.1 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
-print("== 1.2.0 version & help ==")
-check("version is 1.2.0", sc.VERSION == "1.2.0", sc.VERSION)
+print("== 1.2.1 version & help ==")
+check("version is 1.2.1", sc.VERSION == "1.2.1", sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
@@ -771,7 +776,7 @@ finally:
     sc.Menu = _orig_menu_cls_main
 _base_vals = [i.value for i in _main_captured["items"]]
 _exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
-check("main menu title has version + market", "StockCrypto 1.2.0" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu title has version + market", "StockCrypto 1.2.1" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
 check("main menu has daily digest", "digest" in _base_vals, _base_vals)
 check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
 
@@ -1334,13 +1339,21 @@ _cmd_bytes = (_repo / "StockCrypto.cmd").read_bytes()
 check("StockCrypto.cmd has CRLF", b"\r\n" in _cmd_bytes and b"\n" not in _cmd_bytes.replace(b"\r\n", b""))
 check("StockCrypto.cmd tries py -3", b"py -3" in _cmd_bytes and b"python" in _cmd_bytes)
 check("StockCrypto.cmd asks for Python 3.12+", b"Python 3.12" in _cmd_bytes)
+check("StockCrypto.cmd checks packages before launching", b"importlib.util" in _cmd_bytes and b"missing_deps" in _cmd_bytes and b"broken_venv" in _cmd_bytes)
+check("StockCrypto.cmd runs the app in UTF-8 mode", b"-X utf8" in _cmd_bytes and b"chcp 65001" in _cmd_bytes)
 check(".gitattributes exists", (_repo / ".gitattributes").exists())
+_sh_text = (_repo / "StockCrypto.sh").read_text(encoding="utf-8")
 check("StockCrypto.sh exists", (_repo / "StockCrypto.sh").exists())
-check("StockCrypto.sh asks for Python 3.12+", "(3, 12)" in (_repo / "StockCrypto.sh").read_text(encoding="utf-8"))
+check("StockCrypto.sh asks for Python 3.12+", "(3, 12)" in _sh_text)
+check("StockCrypto.sh runs the app in UTF-8 mode", "-X utf8" in _sh_text)
+_ps1_text = (_repo / "install.ps1").read_text(encoding="utf-8")
 check("install.ps1 exists", (_repo / "install.ps1").exists())
-check("install.ps1 asks for Python 3.12+", "(3, 12)" in (_repo / "install.ps1").read_text(encoding="utf-8"))
+check("install.ps1 asks for Python 3.12+", "(3, 12)" in _ps1_text)
+check("install.ps1 verifies install", "import numpy, pandas, scipy" in _ps1_text and "--version" in _ps1_text and "StockCrypto.py" in _ps1_text)
+_install_sh_text = (_repo / "install.sh").read_text(encoding="utf-8")
 check("install.sh exists", (_repo / "install.sh").exists())
-check("install.sh asks for Python 3.12+", "(3, 12)" in (_repo / "install.sh").read_text(encoding="utf-8"))
+check("install.sh asks for Python 3.12+", "(3, 12)" in _install_sh_text)
+check("install.sh verifies install", "import numpy, pandas, scipy" in _install_sh_text and "--version" in _install_sh_text and "StockCrypto.py" in _install_sh_text)
 
 if _orig_data is None:
     _data_file.unlink(missing_ok=True)

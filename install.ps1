@@ -1,10 +1,18 @@
 # StockCrypto installer for Windows.
-# Creates a local .venv, installs the dependencies, and adds this folder to
-# your user PATH so `StockCrypto` works from any new terminal.
+# Creates a local .venv, installs the dependencies, checks that everything
+# imports, and adds this folder to your user PATH so `StockCrypto` works from
+# any new terminal.
 
 $ErrorActionPreference = "Stop"
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Dir
+
+$App = Join-Path $Dir "StockCrypto.py"
+if (-not (Test-Path $App)) {
+    Write-Host "StockCrypto.py wasn't found next to install.ps1." -ForegroundColor Red
+    Write-Host "Keep the whole StockCrypto folder together and run install.ps1 again."
+    exit 1
+}
 
 function Find-Python {
     $candidates = @(
@@ -46,6 +54,20 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+Write-Host "Checking the install ..."
+& $venvPython -c "import numpy, pandas, scipy, rich, plotext, yfinance, requests" *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "The packages installed, but importing them failed." -ForegroundColor Red
+    Write-Host "Try deleting the .venv folder and running install.ps1 again."
+    exit 1
+}
+$version = & $venvPython -X utf8 $App --version
+if ($LASTEXITCODE -ne 0 -or -not $version) {
+    Write-Host "StockCrypto couldn't start after installing. Check the error above." -ForegroundColor Red
+    exit 1
+}
+Write-Host "Installed $version" -ForegroundColor Green
+
 # Add this folder to the user PATH if it isn't already there.
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $parts = @()
@@ -59,3 +81,4 @@ if ($parts -notcontains $Dir) {
 Write-Host ""
 Write-Host "Done! Open a new terminal and type:" -ForegroundColor Green
 Write-Host "  StockCrypto"
+Write-Host "Try 'StockCrypto AAPL' for a single report or 'StockCrypto --help' for every option."

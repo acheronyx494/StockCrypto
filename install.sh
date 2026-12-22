@@ -1,11 +1,17 @@
 #!/bin/sh
 # StockCrypto installer for macOS and Linux.
-# Creates a local .venv, installs the dependencies, and puts a `StockCrypto`
-# command on your PATH (via ~/.local/bin).
+# Creates a local .venv, installs the dependencies, checks that everything
+# imports, and puts a `StockCrypto` command on your PATH (via ~/.local/bin).
 set -eu
 
 DIR=$(cd -P "$(dirname "$0")" >/dev/null 2>&1 && pwd)
 cd "$DIR"
+
+if [ ! -f "StockCrypto.py" ]; then
+    echo "StockCrypto.py wasn't found next to install.sh."
+    echo "Keep the whole StockCrypto folder together and run ./install.sh again."
+    exit 1
+fi
 
 if command -v python3 >/dev/null 2>&1; then
     PY=python3
@@ -36,6 +42,18 @@ fi
 echo "Installing dependencies ..."
 .venv/bin/python -m pip install --quiet --upgrade pip
 .venv/bin/python -m pip install --quiet -r requirements.txt
+
+echo "Checking the install ..."
+if ! .venv/bin/python -c 'import numpy, pandas, scipy, rich, plotext, yfinance, requests' >/dev/null 2>&1; then
+    echo "The packages installed, but importing them failed."
+    echo "Try deleting the .venv folder and running ./install.sh again."
+    exit 1
+fi
+if ! VERSION=$(.venv/bin/python -X utf8 StockCrypto.py --version); then
+    echo "StockCrypto couldn't start after installing. Check the error above."
+    exit 1
+fi
+echo "Installed $VERSION"
 
 chmod +x StockCrypto.sh install.sh 2>/dev/null || true
 
@@ -72,3 +90,4 @@ else
     echo "Done! Restart your terminal and type:"
 fi
 echo "  StockCrypto"
+echo "Try 'StockCrypto AAPL' for a single report or 'StockCrypto --help' for every option."

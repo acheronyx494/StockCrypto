@@ -34,4 +34,4 @@ if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) els
     exit 1
 fi
 
-exec "$PY" "$DIR/StockCrypto.py" "$@"
+exec "$PY" -X utf8 "$DIR/StockCrypto.py" "$@"
