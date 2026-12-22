@@ -3385,9 +3385,26 @@ def _clear_terminal_buffer(console: Console) -> None:
                 ]
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetStdHandle.restype = wintypes.HANDLE
+            kernel32.GetConsoleScreenBufferInfo.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(CONSOLE_SCREEN_BUFFER_INFO)
+            ]
+            kernel32.GetConsoleScreenBufferInfo.restype = wintypes.BOOL
+            kernel32.FillConsoleOutputCharacterW.argtypes = [
+                wintypes.HANDLE, wintypes.WCHAR, wintypes.DWORD, COORD,
+                ctypes.POINTER(wintypes.DWORD)
+            ]
+            kernel32.FillConsoleOutputAttribute.argtypes = [
+                wintypes.HANDLE, wintypes.WORD, wintypes.DWORD, COORD,
+                ctypes.POINTER(wintypes.DWORD)
+            ]
+            kernel32.SetConsoleCursorPosition.argtypes = [wintypes.HANDLE, COORD]
+
             handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
             info = CONSOLE_SCREEN_BUFFER_INFO()
-            if handle in (0, -1) or not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+            if not handle or handle == wintypes.HANDLE(-1).value:
+                return
+            if not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
                 return
 
             cells = int(info.dwSize.X) * int(info.dwSize.Y)
