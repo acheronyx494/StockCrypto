@@ -1,5 +1,6 @@
 """Focused tests for package-level persistence primitives."""
 
+import io
 import json
 import StockCrypto
 import stockcrypto.app
@@ -58,9 +59,9 @@ class LiveTickerTests(unittest.TestCase):
         with patch("sys.stdin", TTY()), patch("sys.stdout", output), patch("stockcrypto.app._ALT_SCREEN_ACTIVE", False):
             with stockcrypto.app._alternate_screen():
                 output.write("interactive view")
-        self.assertIn("\\x1b[?1049h", output.getvalue())
-        self.assertIn("\\x1b[?1049l", output.getvalue())
-        self.assertLess(output.getvalue().index("\\x1b[?1049h"), output.getvalue().index("interactive view"))
+        self.assertIn("\x1b[?1049h", output.getvalue())
+        self.assertIn("\x1b[?1049l", output.getvalue())
+        self.assertLess(output.getvalue().index("\x1b[?1049h"), output.getvalue().index("interactive view"))
 
 
 class StorageTests(unittest.TestCase):
