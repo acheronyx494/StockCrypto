@@ -1,7 +1,7 @@
 # StockCrypto — Design
 
 Last updated: 2026-12-22
-Status: working design notes
+Status: StockCrypto 1.3 modularization in progress
 
 ## Intent
 
