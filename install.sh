@@ -64,6 +64,11 @@ if [ "$NEEDS_PATH" = "1" ]; then
     fi
 fi
 
-echo
-echo "Done! Restart your terminal (or run: . \"$RC\") and type:"
+if [ -n "${RC:-}" ]; then
+    echo
+    echo "Done! Restart your terminal (or run: . \"$RC\") and type:"
+else
+    echo
+    echo "Done! Restart your terminal and type:"
+fi
 echo "  StockCrypto"
