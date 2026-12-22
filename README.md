@@ -79,12 +79,15 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 
 ## Project layout
 
-The application is organized as a Python package. `StockCrypto.py` remains as a compatibility entry point for existing scripts and launchers.
+The application is organized as a Python package. `StockCrypto.py` remains a thin compatibility entry point for existing scripts and launchers.
+
+- `stockcrypto/app.py` — application runtime and feature orchestration.
 
 - `stockcrypto/config.py` — shared configuration and constants.
 - `stockcrypto/errors.py` — provider and domain exceptions.
 - `stockcrypto/catalog.py` — built-in stock, crypto, and benchmark catalogs.
 - `stockcrypto/providers/http.py` — retrying, size-limited HTTP JSON client.
+- `stockcrypto/providers/normalize.py` — normalized stock and crypto asset records.
 - `stockcrypto/analysis.py` — reusable time-series and risk calculations.
 - `stockcrypto/utils.py` and `stockcrypto/timeutils.py` — shared formatting, normalization, and market-session helpers.
 - `stockcrypto/terminal.py` and `stockcrypto/interface/menu.py` — cross-platform key input and reusable menu UI.
