@@ -2989,6 +2989,24 @@ def sparkline(values: Iterable[float]) -> str:
     idx = np.round((vals - lo) / (hi - lo) * (len(blocks) - 1)).astype(int)
     return "".join(blocks[int(i)] for i in idx)
 
+def colored_sparkline(values: Iterable[float]) -> Text:
+    """Rich sparkline coloured point-by-point by its move from the prior close."""
+    vals = np.asarray(list(values), dtype=float)
+    vals = vals[np.isfinite(vals)]
+    result = Text()
+    if vals.size == 0:
+        return result
+    lo, hi = float(vals.min()), float(vals.max())
+    blocks = "▁▂▃▄▅▆▇█"
+    if hi - lo < 1e-12:
+        indexes = [3] * vals.size
+    else:
+        indexes = np.round((vals - lo) / (hi - lo) * (len(blocks) - 1)).astype(int)
+    for i, value in enumerate(vals):
+        style = "dim" if i == 0 or value == vals[i - 1] else ("bold green" if value > vals[i - 1] else "bold red")
+        result.append(blocks[int(indexes[i])], style=style)
+    return result
+
 
 def slope_stats(closes: pd.Series, lookback: int = 30) -> tuple[Optional[float], Optional[float], str]:
     """Returns (daily_log_slope, 30-day % pace, plain-English label)."""
@@ -3261,8 +3279,8 @@ def range_bar(price: Optional[float], low: Optional[float], high: Optional[float
     return "─" * idx + "●" + "─" * (width - 1 - idx)
 
 
-def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title: str = "", color: str = "green") -> str:
-    """60-day braille line chart via plotext 5.x (returns ANSI string)."""
+def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title: str = "") -> str:
+    """Draw each price move as a green, red, or neutral braille segment."""
     try:
         import plotext as plt
     except Exception:
@@ -3273,7 +3291,13 @@ def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title
             return ""
         plt.clf()
         xs = list(range(len(vals)))
-        plt.plot(xs, vals, color=color, marker="braille")
+        # Plot each adjacent pair independently so a reversal changes colour
+        # exactly at the turning point instead of colouring the whole series
+        # from its first-to-last return.
+        for i in range(1, len(vals)):
+            previous, current = vals[i - 1], vals[i]
+            segment_color = "green" if current > previous else "red" if current < previous else "white"
+            plt.plot(xs[i - 1:i + 1], vals[i - 1:i + 1], color=segment_color, marker="braille")
         plt.title(title)
         plt.plotsize(max(30, width), height)
         plt.theme("dark")
@@ -3650,16 +3674,22 @@ def render_report(asset: dict, m: dict, console: Console, *, show_chart: bool = 
         _rule(console, "CHART")
         closes = asset["history"]["close"]
         tail = closes.tail(60)
-        up = float(closes.iloc[-1]) >= float(closes.iloc[max(0, len(closes) - 60)])
         chart = plot_chart(
             tail.tolist(), width=min(64, console.width - 6), height=11,
-            title=f"{sym} — last 60 days", color="green" if up else "red",
+            title=f"{sym} — last 60 days",
         )
         if chart:
             console.print(Text.from_ansi(chart))
+            legend = Text("  ")
+            legend.append("━ Rising", style="bold green")
+            legend.append("   ")
+            legend.append("━ Falling", style="bold red")
+            legend.append("   ")
+            legend.append("━ Unchanged", style="dim")
+            console.print(legend)
         if m.get("sparkline"):
             row = Text("  Last 30 days  ")
-            row.append(m["sparkline"], style="cyan")
+            row.append_text(colored_sparkline(closes.tail(30).tolist()))
             row.append(f"   low {fmt_price(m.get('spark_low'))} → high {fmt_price(m.get('spark_high'))}", style="dim")
             console.print(row)
 
