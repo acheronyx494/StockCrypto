@@ -1368,6 +1368,23 @@ finally:
     sc.DATA_FILE = _orig_data_file_new
     _td_new.cleanup()
 
+print("== full-screen terminal session ==")
+class _FakeAltScreenTTY(io.StringIO):
+    def isatty(self):
+        return True
+
+_alt_out = _FakeAltScreenTTY()
+with contextlib.redirect_stdout(_alt_out):
+    with sc.alt_screen():
+        _alt_out.write("inside")
+_alt_text = _alt_out.getvalue()
+check(
+    "alternate screen enters and restores terminal",
+    _alt_text.startswith("\\x1b[?1049h\\x1b[?25l")
+    and _alt_text.endswith("\\x1b[?25h\\x1b[?1049l"),
+    repr(_alt_text),
+)
+
 print("== launcher files ==")
 _repo = Path(__file__).resolve().parent.parent
 _cmd_bytes = (_repo / "StockCrypto.cmd").read_bytes()
