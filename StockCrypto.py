@@ -929,21 +929,6 @@ class Menu:
             stream.write("  No match — try a number, or a name/ticker.\n")
 
 
-@contextlib.contextmanager
-def alt_screen():
-    out = sys.stdout
-    interactive = sys.stdout.isatty()
-    if interactive:
-        out.write("\x1b[?1049h\x1b[?25l")
-        out.flush()
-    try:
-        yield
-    finally:
-        if interactive:
-            out.write("\x1b[?25h\x1b[?1049l")
-            out.flush()
-
-
 def pause(message: str = "Press Enter to continue…") -> None:
     """Wait for a keypress in a real terminal; no-op for piped input."""
     if not sys.stdin.isatty():
@@ -3366,6 +3351,20 @@ def _fundamental_rows(asset: dict, m: dict) -> list[tuple[str, str]]:
             note = f"  ({chg * 100:+.1f}% from it)" if chg is not None else ""
             rows.append(("All-time high", f"{fmt_price(f['ath'])}{note}"))
     return rows
+
+
+def _clear_startup_screen(console: Console) -> None:
+    """Hide previous shell output once, then keep the normal scrollable terminal."""
+    try:
+        f = console.file
+        if f is None or not hasattr(f, "isatty") or not f.isatty():
+            return
+        # Clear scrollback and the visible screen without entering an alternate
+        # screen buffer. The menu and reports remain in the user's same terminal.
+        f.write("\x1b[3J\x1b[2J\x1b[H")
+        f.flush()
+    except Exception:
+        pass
 
 
 def _clear_screen(console: Console) -> None:
@@ -6543,6 +6542,7 @@ def _main_impl(argv: Optional[list[str]] = None) -> int:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.print_help()
             return 0
+        _clear_startup_screen(console)
         return interactive_main(console)
     except _Quit:
         return 0
@@ -6552,18 +6552,7 @@ def _main_impl(argv: Optional[list[str]] = None) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Run terminal UI commands in a clean alternate screen, restoring the shell on exit."""
-    command = list(sys.argv[1:] if argv is None else argv)
-    plain_output = (
-        "-h" in command
-        or "--help" in command
-        or "--version" in command
-        or "--json" in command
-        or any(arg.startswith("--export-") or arg.startswith("--import-") for arg in command)
-    )
-    if sys.stdin.isatty() and sys.stdout.isatty() and not plain_output:
-        with alt_screen():
-            return _main_impl(argv)
+    """Run StockCrypto in the current terminal without switching screen buffers."""
     return _main_impl(argv)
 
 
