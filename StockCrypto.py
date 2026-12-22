@@ -3439,11 +3439,12 @@ def _clear_terminal_buffer(console: Console) -> None:
     if f is None or not hasattr(f, "isatty") or not f.isatty():
         return
 
-    if os.name == "nt" and _clear_windows_console_buffer():
-        return
+    # The native Win32 calls clear the console's screen buffer, but Windows
+    # Terminal and other terminal hosts may keep a separate scrollback history.
+    # Always send VT clear-scrollback as well so each new launch starts clean.
+    if os.name == "nt":
+        _clear_windows_console_buffer()
 
-    # Keep a fallback for Windows hosts without a classic console handle and
-    # for VT-compatible terminals on macOS/Linux.
     f.write("\x1b[3J\x1b[2J\x1b[H")
     f.flush()
 

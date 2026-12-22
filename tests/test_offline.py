@@ -1388,6 +1388,25 @@ check(
     repr(_clean_out.getvalue()),
 )
 
+# A successful Win32 buffer clear must still clear the terminal host's own
+# scrollback (e.g. Windows Terminal), which is separate from the Win32 buffer.
+_clean_out_native = _FakeCleanScreenTTY()
+_clean_console_native = sc.Console(file=_clean_out_native, force_terminal=False)
+_orig_os_name = sc.os.name
+_orig_win_clear = sc._clear_windows_console_buffer
+sc.os.name = "nt"
+sc._clear_windows_console_buffer = lambda: True
+try:
+    sc._clear_startup_screen(_clean_console_native)
+finally:
+    sc._clear_windows_console_buffer = _orig_win_clear
+    sc.os.name = _orig_os_name
+check(
+    "startup clears terminal-host scrollback after successful native clearing",
+    _clean_out_native.getvalue() == "\x1b[3J\x1b[2J\x1b[H",
+    repr(_clean_out_native.getvalue()),
+)
+
 print("== crypto quote range validation ==")
 _bad_range_data = {
     "coin": {"name": "Range Test", "symbol": "RNG", "market_data": {
