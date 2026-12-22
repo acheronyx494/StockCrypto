@@ -809,6 +809,7 @@ class _RetryResp:
         self.status_code = code
         self._payload = payload if payload is not None else {"ok": True}
         self.headers = headers or {}
+        self.text = json.dumps(self._payload)
     def json(self):
         return self._payload
 _sleeps = []
@@ -854,6 +855,18 @@ try:
         check("connection error raises NetworkError", False, "no error")
     except sc.NetworkError:
         check("connection error retries 3 times", calls4["n"] == 3, calls4)
+    class _BigResp:
+        status_code = 200
+        headers = {}
+        text = "x" * (sc.MAX_RESPONSE_BYTES + 1)
+    def _big(*a, **kw):
+        return _BigResp()
+    sc.requests.get = _big
+    try:
+        sc._get_json("https://example.com")
+        check("oversized response raises NetworkError", False, "no error")
+    except sc.NetworkError:
+        check("oversized response raises NetworkError", True)
 finally:
     sc.requests.get = _orig_get_retry
     sc.time.sleep = _orig_sleep

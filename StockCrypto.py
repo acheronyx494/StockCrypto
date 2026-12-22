@@ -72,6 +72,7 @@ CACHE_TTL = 600          # seconds a cached asset stays "fresh"
 OVERVIEW_TTL = 300
 CACHE_MAX_AGE_DAYS = 30  # cached files not used for this long get cleaned up
 CACHE_MAX_FILES = 200
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # refuse absurdly large JSON payloads
 PORTFOLIO_HISTORY_DAYS = 366
 ALERT_DIRECTIONS = ("above", "below", "up", "down")
 USER_AGENT = (
@@ -1357,7 +1358,17 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 15) -> Any
         if resp.status_code >= 400:
             raise NetworkError(f"The data provider refused the request (HTTP {resp.status_code}).")
         try:
-            return resp.json()
+            declared = resp.headers.get("Content-Length")
+            if declared is not None and declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+                raise NetworkError(
+                    f"The data provider sent more than {MAX_RESPONSE_BYTES // (1024 * 1024)} MB of data."
+                )
+            body = resp.text
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise NetworkError(
+                    f"The data provider sent more than {MAX_RESPONSE_BYTES // (1024 * 1024)} MB of data."
+                )
+            return json.loads(body)
         except ValueError as exc:
             raise NetworkError("The data provider sent something unreadable.") from exc
     raise NetworkError("Network request failed.") from last_error
