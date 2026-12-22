@@ -6440,7 +6440,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def _main_impl(argv: Optional[list[str]] = None) -> int:
     global OFFLINE
     _configure_stdio()
     enable_windows_ansi()
@@ -6549,6 +6549,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     except KeyboardInterrupt:
         sys.stdout.write("\n")
         return 130
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Run terminal UI commands in a clean alternate screen, restoring the shell on exit."""
+    command = list(sys.argv[1:] if argv is None else argv)
+    plain_output = (
+        "-h" in command
+        or "--help" in command
+        or "--version" in command
+        or "--json" in command
+        or any(arg.startswith("--export-") or arg.startswith("--import-") for arg in command)
+    )
+    if sys.stdin.isatty() and sys.stdout.isatty() and not plain_output:
+        with alt_screen():
+            return _main_impl(argv)
+    return _main_impl(argv)
 
 
 if __name__ == "__main__":
