@@ -37,6 +37,13 @@ if (-not $py) {
 }
 
 $venvPython = Join-Path $Dir ".venv\Scripts\python.exe"
+if (Test-Path $venvPython) {
+    & $venvPython -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "The existing .venv uses an unsupported Python version. Recreating it ..." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force (Join-Path $Dir ".venv")
+    }
+}
 if (-not (Test-Path $venvPython)) {
     Write-Host "Creating a virtual environment in .venv ..."
     & $py.Exe @($py.Args) -m venv .venv

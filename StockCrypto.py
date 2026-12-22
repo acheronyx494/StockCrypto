@@ -1448,6 +1448,16 @@ def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = Non
     ath = cur("ath")
     ath_chg = safe_float((md.get("ath_change_percentage") or {}).get("usd")) if isinstance(md.get("ath_change_percentage"), dict) else None
 
+    day_high = cur("high_24h")
+    day_low = cur("low_24h")
+    # Keep the displayed 24-hour range internally consistent with the quote.
+    # Provider fields can briefly arrive out of sync during market updates.
+    if price is not None:
+        if day_high is not None:
+            day_high = max(day_high, price)
+        if day_low is not None:
+            day_low = min(day_low, price)
+
     fundamentals = {
         "market_cap": cur("market_cap"),
         "rank": md.get("market_cap_rank"),
@@ -1457,8 +1467,8 @@ def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = Non
         "max_supply": safe_float(md.get("max_supply")),
         "ath": ath,
         "ath_change_pct": ath_chg / 100.0 if ath_chg is not None else None,
-        "high_24h": cur("high_24h"),
-        "low_24h": cur("low_24h"),
+        "high_24h": day_high,
+        "low_24h": day_low,
     }
     return {
         "kind": "crypto",
@@ -1468,8 +1478,8 @@ def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = Non
         "price": price,
         "prev_close": prev_close,
         "change_pct": chg,
-        "day_high": cur("high_24h"),
-        "day_low": cur("low_24h"),
+        "day_high": day_high,
+        "day_low": day_low,
         "week52_high": w52h,
         "week52_low": w52l,
         "currency": "USD",
@@ -3353,74 +3363,89 @@ def _fundamental_rows(asset: dict, m: dict) -> list[tuple[str, str]]:
     return rows
 
 
+def _clear_windows_console_buffer() -> bool:
+    """Clear the native Windows console buffer; False means use the ANSI fallback."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+        class SMALL_RECT(ctypes.Structure):
+            _fields_ = [
+                ("Left", wintypes.SHORT), ("Top", wintypes.SHORT),
+                ("Right", wintypes.SHORT), ("Bottom", wintypes.SHORT),
+            ]
+
+        class CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", COORD),
+                ("dwCursorPosition", COORD),
+                ("wAttributes", wintypes.WORD),
+                ("srWindow", SMALL_RECT),
+                ("dwMaximumWindowSize", COORD),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleScreenBufferInfo.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(CONSOLE_SCREEN_BUFFER_INFO)
+        ]
+        kernel32.GetConsoleScreenBufferInfo.restype = wintypes.BOOL
+        kernel32.FillConsoleOutputCharacterW.argtypes = [
+            wintypes.HANDLE, wintypes.WCHAR, wintypes.DWORD, COORD,
+            ctypes.POINTER(wintypes.DWORD)
+        ]
+        kernel32.FillConsoleOutputCharacterW.restype = wintypes.BOOL
+        kernel32.FillConsoleOutputAttribute.argtypes = [
+            wintypes.HANDLE, wintypes.WORD, wintypes.DWORD, COORD,
+            ctypes.POINTER(wintypes.DWORD)
+        ]
+        kernel32.FillConsoleOutputAttribute.restype = wintypes.BOOL
+        kernel32.SetConsoleCursorPosition.argtypes = [wintypes.HANDLE, COORD]
+        kernel32.SetConsoleCursorPosition.restype = wintypes.BOOL
+
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        info = CONSOLE_SCREEN_BUFFER_INFO()
+        if not handle or handle == wintypes.HANDLE(-1).value:
+            return False
+        if not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+            return False
+
+        cells = int(info.dwSize.X) * int(info.dwSize.Y)
+        written = wintypes.DWORD()
+        origin = COORD(0, 0)
+        if not kernel32.FillConsoleOutputCharacterW(
+            handle, " ", cells, origin, ctypes.byref(written)
+        ):
+            return False
+        if not kernel32.FillConsoleOutputAttribute(
+            handle, info.wAttributes, cells, origin, ctypes.byref(written)
+        ):
+            return False
+        if not kernel32.SetConsoleCursorPosition(handle, origin):
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def _clear_terminal_buffer(console: Console) -> None:
-    """Clear the current terminal buffer, including old CMD scrollback."""
+    """Clear visible output and scrollback, falling back to ANSI if Win32 is unavailable."""
     f = console.file
     if f is None or not hasattr(f, "isatty") or not f.isatty():
         return
 
-    # Windows CMD does not consistently implement CSI 3 J. Use the Win32
-    # console API there so old commands are actually erased from the buffer.
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
+    if os.name == "nt" and _clear_windows_console_buffer():
+        return
 
-            class COORD(ctypes.Structure):
-                _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
-
-            class SMALL_RECT(ctypes.Structure):
-                _fields_ = [
-                    ("Left", wintypes.SHORT), ("Top", wintypes.SHORT),
-                    ("Right", wintypes.SHORT), ("Bottom", wintypes.SHORT),
-                ]
-
-            class CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
-                _fields_ = [
-                    ("dwSize", COORD),
-                    ("dwCursorPosition", COORD),
-                    ("wAttributes", wintypes.WORD),
-                    ("srWindow", SMALL_RECT),
-                    ("dwMaximumWindowSize", COORD),
-                ]
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.GetStdHandle.restype = wintypes.HANDLE
-            kernel32.GetConsoleScreenBufferInfo.argtypes = [
-                wintypes.HANDLE, ctypes.POINTER(CONSOLE_SCREEN_BUFFER_INFO)
-            ]
-            kernel32.GetConsoleScreenBufferInfo.restype = wintypes.BOOL
-            kernel32.FillConsoleOutputCharacterW.argtypes = [
-                wintypes.HANDLE, wintypes.WCHAR, wintypes.DWORD, COORD,
-                ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.FillConsoleOutputAttribute.argtypes = [
-                wintypes.HANDLE, wintypes.WORD, wintypes.DWORD, COORD,
-                ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.SetConsoleCursorPosition.argtypes = [wintypes.HANDLE, COORD]
-
-            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
-            info = CONSOLE_SCREEN_BUFFER_INFO()
-            if not handle or handle == wintypes.HANDLE(-1).value:
-                return
-            if not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
-                return
-
-            cells = int(info.dwSize.X) * int(info.dwSize.Y)
-            written = wintypes.DWORD()
-            origin = COORD(0, 0)
-            kernel32.FillConsoleOutputCharacterW(handle, " ", cells, origin, ctypes.byref(written))
-            kernel32.FillConsoleOutputAttribute(handle, info.wAttributes, cells, origin, ctypes.byref(written))
-            kernel32.SetConsoleCursorPosition(handle, origin)
-            return
-        except Exception:
-            # Fall back to ANSI for Windows Terminal and other VT-compatible hosts.
-            pass
-
+    # Keep a fallback for Windows hosts without a classic console handle and
+    # for VT-compatible terminals on macOS/Linux.
     f.write("\x1b[3J\x1b[2J\x1b[H")
     f.flush()
-
 
 def _clear_startup_screen(console: Console) -> None:
     """Hide previous shell output once, then keep the normal scrollable terminal."""

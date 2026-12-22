@@ -56,11 +56,19 @@ exit /b 1
 
 rem --- start the app in UTF-8 mode so the charts and tables draw cleanly -------
 :use_venv
+"%VENV_PY%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul
+if errorlevel 1 goto old_venv
 "%VENV_PY%" -c "import importlib.util as u; raise SystemExit(0 if all(u.find_spec(m) for m in '%MODULES%'.split()) else 1)" >nul 2>nul
 if errorlevel 1 goto broken_venv
 chcp 65001 >nul 2>nul
 "%VENV_PY%" -X utf8 "%APP%" %*
 exit /b %errorlevel%
+
+:old_venv
+echo The local .venv uses Python older than 3.12.
+echo Run install.ps1 to recreate it with a supported Python version:
+echo   powershell -ExecutionPolicy Bypass -File "%DIR%install.ps1"
+exit /b 1
 
 :broken_venv
 echo The local .venv exists, but StockCrypto's packages are missing from it.

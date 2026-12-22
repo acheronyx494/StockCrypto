@@ -1375,11 +1375,36 @@ class _FakeCleanScreenTTY(io.StringIO):
 
 _clean_out = _FakeCleanScreenTTY()
 _clean_console = sc.Console(file=_clean_out, force_terminal=False)
-sc._clear_startup_screen(_clean_console)
+# Simulate a Windows console handle that cannot be cleared (e.g. redirected CI).
+_orig_win_clear = sc._clear_windows_console_buffer
+sc._clear_windows_console_buffer = lambda: False
+try:
+    sc._clear_startup_screen(_clean_console)
+finally:
+    sc._clear_windows_console_buffer = _orig_win_clear
 check(
-    "startup clears old scrollback and visible screen",
+    "startup uses ANSI fallback when native console clearing is unavailable",
     _clean_out.getvalue() == "\x1b[3J\x1b[2J\x1b[H",
     repr(_clean_out.getvalue()),
+)
+
+print("== crypto quote range validation ==")
+_bad_range_data = {
+    "coin": {"name": "Range Test", "symbol": "RNG", "market_data": {
+        "current_price": {"usd": 105.0},
+        "high_24h": {"usd": 100.0},
+        "low_24h": {"usd": 110.0},
+        "market_cap": {"usd": 1000000.0},
+    }},
+    "chart": {"prices": [], "total_volumes": []},
+    "news": [],
+}
+_range_asset = sc._build_crypto_asset("range-test", _bad_range_data)
+check(
+    "crypto 24h range always contains current price",
+    _range_asset["day_low"] <= _range_asset["price"] <= _range_asset["day_high"]
+    and _range_asset["fundamentals"]["low_24h"] <= _range_asset["price"] <= _range_asset["fundamentals"]["high_24h"],
+    (_range_asset["day_low"], _range_asset["price"], _range_asset["day_high"]),
 )
 
 print("== launcher files ==")
