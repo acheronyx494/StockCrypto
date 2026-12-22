@@ -49,7 +49,7 @@ except ImportError as _exc:  # pragma: no cover
     sys.stderr.write(
         f"\nStockCrypto needs a package that isn't installed: {_exc.name}\n"
         "Install everything with:\n"
-        "  pip install numpy pandas scipy rich plotext==5.3.2 yfinance requests pyfiglet\n\n"
+        "  pip install numpy pandas scipy rich plotext==5.3.2 yfinance requests\n\n"
     )
     raise SystemExit(1)
 
@@ -3640,23 +3640,6 @@ def flow_portfolio(console: Console) -> None:
 
 
 # ---- Live ticker -------------------------------------------------------------
-def _big_price_art(text: str, console: Console) -> str:
-    try:
-        import pyfiglet
-    except Exception:
-        return ""
-    for font in ("big", "small", "mini"):
-        try:
-            art = pyfiglet.figlet_format(text, font=font)
-        except Exception:
-            continue
-        lines = [ln.rstrip() for ln in art.rstrip("\n").splitlines()]
-        lines = [ln for ln in lines if ln.strip()]
-        if lines and max(len(ln) for ln in lines) <= max(20, console.width - 2):
-            return "\n".join(lines)
-    return ""
-
-
 def render_live_frame(spec: dict, tick: dict, elapsed: float, console: Console, error: Optional[str] = None) -> None:
     price = safe_float(tick.get("price"))
     chg = safe_float(tick.get("change_pct"))
@@ -3673,11 +3656,7 @@ def render_live_frame(spec: dict, tick: dict, elapsed: float, console: Console, 
     console.print()
     console.print(Text(f"  {name} ({sym})  ·  {kind_label}  ·  LIVE", style="bold"))
     console.print()
-    art = _big_price_art(fmt_price(price), console)
-    if art:
-        console.print(Text(art, style=style))
-    else:
-        console.print(Text(f"  {fmt_price(price)}", style=style))
+    console.print(Text(f"  {fmt_price(price)}", style=style))
     console.print()
     line = Text("  ")
     line.append(f"{arrow_for(chg)} {fmt_pct(chg)}", style=style)
@@ -4252,7 +4231,7 @@ def main_menu() -> Optional[str]:
         MenuItem("More...", "Show extra tools — live ticker, glossary, about", "__more__"),
     ]
     expanded = base[:-1] + [
-        MenuItem("Live ticker", "Watch one price refresh every 5 seconds, big and bold", "live"),
+        MenuItem("Live ticker", "Watch one price refresh every 5 seconds in the terminal", "live"),
         MenuItem("Glossary", "Plain-English explanations of investing jargon", "glossary"),
         MenuItem("About & disclaimer", "Version, data sources and the fine print", "about"),
     ]

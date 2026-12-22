@@ -275,7 +275,7 @@ buf6 = io.StringIO()
 con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
 lt = buf6.getvalue()
-check("live ticker renders", "Test Corp (TEST)" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
+check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 
 if _orig_data is None:
     _data_file.unlink(missing_ok=True)

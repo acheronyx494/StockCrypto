@@ -38,7 +38,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 | plotext | 6.1.0 | braille line charts in the terminal |
 | yfinance | 1.9.0 | stock history, fundamentals, news, indexes |
 | requests | 2.34.2 | CoinGecko + alternative.me REST calls |
-| pyfiglet | 1.0.4 | big ASCII price display in Live ticker |
+| pyfiglet | 1.0.4 | (removed — Live ticker now shows the price as plain coloured text) |
 
 ## Files & install
 
@@ -125,7 +125,7 @@ Rich-rendered terminal report (green up / red down / neutral grey, rounded panel
 - **Save .txt** — plain text (ANSI stripped) → `reports\<slug>-YYYY-MM-DD.txt`, prints path.
 - **Save HTML** — self-contained dark HTML with inline SVG price chart + all stats + news + summary → `reports\<slug>-YYYY-MM-DD.html`; offers to open in default browser (`webbrowser`).
 - **Save CSV** — full 1-year history via `DataFrame.to_csv` → `reports\<slug>-history.csv`.
-- **Live ticker** — full-screen: pyfiglet big price colored by direction, ▲/▼ today $ and %, day range, elapsed time, refresh every 5 s, any key stops; graceful message if network drops.
+- **Live ticker** — full-screen: price shown as plain text colored by direction (green up, red down, white flat), ▲/▼ today $ and %, day range, elapsed time, refresh every 5 s, any key stops; graceful message if network drops.
 
 ### Market overview
 
@@ -211,7 +211,7 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 
 ## Verification
 
-- `pip install numpy pandas scipy rich plotext yfinance requests pyfiglet` succeeds on Python 3.15.3.
+- `pip install numpy pandas scipy rich plotext==5.3.2 yfinance requests` succeeds on Python 3.15.3.
 - Direct mode: `StockCrypto AAPL`, `StockCrypto TSLA`, `StockCrypto bitcoin`, `StockCrypto ethereum`, `StockCrypto PLTR`, typed coin name "dogwifhat" — complete reports.
 - Market overview, Compare (AAPL vs bitcoin), Watchlist add/list/remove, Portfolio add/list/remove, Live ticker (one refresh cycle), Glossary, About, Save .txt + .html + .csv.
 - Menu render states: sections, cursor bar, filter, no-match row, scroll overflow, More... expansion, empty states.

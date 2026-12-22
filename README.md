@@ -39,8 +39,8 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Watchlist** — save assets, see live prices and daily moves at a glance.
 - **Paper portfolio** — record pretend holdings, see total value, profit/loss,
   today's move, allocation bar and weights.
-- **Live ticker** — a big bold price that refreshes every 5 seconds in the terminal
-  (press any key to stop).
+- **Live ticker** — a clearly highlighted price (green up, red down) that refreshes
+  every 5 seconds in the terminal (press any key to stop).
 - **Glossary** — 15 investing terms explained in plain English with examples.
 - **Exports** — save the current report as `.txt`, a self-contained `.html` page
   (with inline SVG chart) or a 1-year `.csv` history, into the `reports\` folder.
