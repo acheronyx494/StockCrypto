@@ -74,8 +74,28 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
   saved data and makes zero network requests. Old cache files are cleaned up
   automatically after 30 days (and the cache is capped at 200 files).
 - **Recent lookups** — your last few lookups appear at the top of the picker.
-- **Works on Windows, macOS and Linux** — same single script, with a launcher for
+- **Works on Windows, macOS and Linux** — a modular Python package with a launcher for
   each platform.
+
+## Project layout
+
+The application is organized as a Python package. `StockCrypto.py` remains a thin compatibility entry point for existing scripts and launchers.
+
+- `stockcrypto/app.py` — application runtime and feature orchestration.
+
+- `stockcrypto/config.py` — shared configuration and constants.
+- `stockcrypto/errors.py` — provider and domain exceptions.
+- `stockcrypto/catalog.py` — built-in stock, crypto, and benchmark catalogs.
+- `stockcrypto/providers/http.py` — retrying, size-limited HTTP JSON client.
+- `stockcrypto/providers/normalize.py` — normalized stock and crypto asset records.
+- `stockcrypto/analysis.py` — reusable time-series and risk calculations.
+- `stockcrypto/utils.py` and `stockcrypto/timeutils.py` — shared formatting, normalization, and market-session helpers.
+- `stockcrypto/terminal.py` and `stockcrypto/interface/menu.py` — cross-platform key input and reusable menu UI.
+- `stockcrypto/cache.py` — cache lifecycle, freshness, and pruning.
+- `stockcrypto/storage.py` and `stockcrypto/state.py` — atomic JSON persistence and state migration.
+- `stockcrypto/models.py` — typed shapes for normalized application data.
+- `stockcrypto/cli.py` and `stockcrypto/__main__.py` — package command entry points.
+- `tests/` — offline regression and package-level tests.
 
 ## Requirements
 
@@ -146,6 +166,8 @@ pip install -r requirements.txt
 pip install -r requirements.txt
 python StockCrypto.py
 ```
+
+The package can also be installed with `python -m pip install .`, then run with `StockCrypto` or `python -m stockcrypto`. Installed builds keep user data in `~/.stockcrypto` (or `%USERPROFILE%\\.stockcrypto` on Windows); set `STOCKCRYPTO_HOME` to choose another location.
 
 ## Usage
 

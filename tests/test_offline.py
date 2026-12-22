@@ -781,10 +781,10 @@ finally:
     sc.OFFLINE = False
 
 # ---------------------------------------------------------------------------
-# Tests for 1.2.2 features (all offline / monkeypatched)
+# Tests for 1.3.0 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
-print("== 1.2.2 version & help ==")
-check("version is 1.2.2", sc.VERSION == "1.2.2", sc.VERSION)
+print("== 1.3.0 version & help ==")
+check("version is 1.3.0", sc.VERSION == "1.3.0", sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
@@ -825,7 +825,7 @@ finally:
     sc.Menu = _orig_menu_cls_main
 _base_vals = [i.value for i in _main_captured["items"]]
 _exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
-check("main menu title has version + market", "StockCrypto 1.2.2" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu title has version + market", "StockCrypto 1.3.0" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
 check("main menu has daily digest", "digest" in _base_vals, _base_vals)
 check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
 

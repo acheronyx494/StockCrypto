@@ -1,7 +1,7 @@
 # StockCrypto — Design
 
 Last updated: 2026-12-22
-Status: working design notes
+Status: StockCrypto 1.3 modularization in progress
 
 ## Intent
 
@@ -9,7 +9,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Goals
 
-- One Python file `StockCrypto.py` plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
+- A maintainable `stockcrypto/` Python package with a thin `StockCrypto.py` compatibility launcher, plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
 - Ollama-style TUI menus (visual grammar taken from Ollama's bubbletea/lipgloss code).
 - Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range.
 - Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
@@ -19,11 +19,11 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 ## Non-goals
 
 - No real trading, order placement, predictions presented as fact, or financial advice. No API keys or accounts.
-- Not a multi-file package; one script as requested. No web server, no GUI toolkit, no database.
+- No web server, no GUI toolkit, no database. Keep the terminal-first experience and existing command surface while separating internal responsibilities into testable modules.
 
 ## Approaches considered
 
-1. **Single script + custom ANSI TUI (Ollama look) + rich report + plotext charts + yfinance/CoinGecko** — picked. Exact Ollama menu look, polished report, real charts, rich data.
+1. **Python package + compatibility launcher + custom ANSI TUI (Ollama look) + rich report + plotext charts + yfinance/CoinGecko** — picked. Exact Ollama menu look, polished report, real charts, rich data.
 2. Pure stdlib only — rejected: no braille charts, no fundamentals, thinner report.
 3. `textual` app framework — rejected: heavy, changes the Ollama-style look.
 
@@ -41,7 +41,13 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Files & install
 
-- `StockCrypto.py` — the whole program (one file; the app itself uses only the stdlib plus `requirements.txt`).
+- `StockCrypto.py` — thin compatibility launcher; imported legacy callers are aliased to the application module to preserve mutable globals.
+- `stockcrypto/app.py` — application orchestration and the remaining interactive feature flows.
+- `stockcrypto/` — internal package, split by responsibility; package modules must not depend on terminal rendering unless they own presentation.
+- `stockcrypto/providers/` — provider HTTP and raw-payload normalization; provider adapters return normalized records rather than rendering terminal output.
+- `stockcrypto/analysis.py` — calculation layer with no terminal UI dependencies.
+- `stockcrypto/state.py` — data migration and validation, with compatibility wrappers in the app module.
+- `stockcrypto/interface/` — reusable terminal UI components.
 - `StockCrypto.cmd` / `StockCrypto.sh` — launchers (prefer `.venv`, then `python` / `py -3` / `python3`).
 - `install.ps1` / `install.sh` — create `.venv`, install dependencies, add `StockCrypto` to PATH.
 - `reports/` — saved `.txt`, `.html`, `-history.csv`.
@@ -68,7 +74,7 @@ Visual grammar copied from Ollama's `cmd/tui/tui.go` + `selector.go`:
 
 ## Menus & flows
 
-### Main menu — title `StockCrypto 1.2.2  ·  US market <open|closed|pre-market|after-hours>`
+### Main menu — title `StockCrypto 1.3.0  ·  US market <open|closed|pre-market|after-hours>`
 
 ```
 StockCrypto 1.2.0  ·  US market open
