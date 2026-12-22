@@ -784,7 +784,7 @@ finally:
 # Tests for 1.2.2 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
 print("== 1.2.2 version & help ==")
-check("version is 1.2.2", sc.VERSION == "1.2.2", sc.VERSION)
+check("version is 1.3.0", sc.VERSION == "1.3.0", sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
