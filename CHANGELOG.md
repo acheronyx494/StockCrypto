@@ -1,7 +1,18 @@
-## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
+# Changelog
 
 All notable changes to StockCrypto are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
+
+## [1.3.1] — 2026-12-22
+
+### Added
+
+- Live ticker charts for stocks (recent intraday prices) and crypto (recent 24-hour prices), with new live quotes appended as the ticker refreshes.
+
+### Fixed
+
+- Run the interactive app in the terminal's alternate screen buffer so menus and reports no longer push old shell output to the bottom; the previous shell view is restored when StockCrypto exits.
+- Keep help, version, JSON, and CSV import/export commands on normal stdout.
 
 ## [1.2.2] — 2026-12-22
 
