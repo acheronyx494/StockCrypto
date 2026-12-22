@@ -131,7 +131,7 @@ market status, faster and sturdier fetching, and USD conversion for non-US stock
   TXT/HTML/CSV exports, offline cache and recent lookups.
 - Windows/macOS/Linux launchers and installers.
 
-[1.2.2]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.2
+[1.3.1]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.3.1\n[1.2.2]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.2
 [1.2.1]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.1
 [1.2.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.2.0
 [1.1.0]: https://github.com/acheronyx494/StockCrypto/releases/tag/v1.1.0
