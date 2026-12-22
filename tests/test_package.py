@@ -21,7 +21,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.1")
+        self.assertEqual(StockCrypto.VERSION, "1.3.2")
 
 
 class LiveTickerTests(unittest.TestCase):
