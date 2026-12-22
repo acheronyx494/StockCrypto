@@ -1380,8 +1380,8 @@ with contextlib.redirect_stdout(_alt_out):
 _alt_text = _alt_out.getvalue()
 check(
     "alternate screen enters and restores terminal",
-    _alt_text.startswith("\\x1b[?1049h\\x1b[?25l")
-    and _alt_text.endswith("\\x1b[?25h\\x1b[?1049l"),
+    _alt_text.startswith("\x1b[?1049h\x1b[?25l")
+    and _alt_text.endswith("\x1b[?25h\x1b[?1049l"),
     repr(_alt_text),
 )
 
