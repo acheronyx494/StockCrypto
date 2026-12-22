@@ -70,6 +70,26 @@ from stockcrypto.config import (
 )
 
 OFFLINE = False  # set by --offline
+_ALT_SCREEN_ACTIVE = False
+
+
+@contextlib.contextmanager
+def _alternate_screen():
+    """Keep interactive UI redraws out of the shell's scrollback buffer."""
+    global _ALT_SCREEN_ACTIVE
+    if _ALT_SCREEN_ACTIVE or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        yield
+        return
+    out = sys.stdout
+    out.write("\x1b[?1049h\x1b[?25l")
+    out.flush()
+    _ALT_SCREEN_ACTIVE = True
+    try:
+        yield
+    finally:
+        _ALT_SCREEN_ACTIVE = False
+        out.write("\x1b[?25h\x1b[?1049l")
+        out.flush()
 
 
 
@@ -997,6 +1017,28 @@ def _cached_live_tick(spec: dict) -> Optional[dict]:
         "stale": True,
         "stale_at": asset.get("stale_at"),
     }
+
+
+def fetch_live_history(spec: dict, limit: int = 120) -> list[float]:
+    """Fetch a compact recent price series to seed the live ticker chart."""
+    try:
+        if spec["kind"] == "crypto":
+            payload = _get_json(
+                f"{CG_BASE}/coins/{spec['id']}/market_chart",
+                {"vs_currency": "usd", "days": "1", "interval": "hourly"},
+            )
+            rows = payload.get("prices") or []
+            values = [safe_float(row[1]) for row in rows if isinstance(row, (list, tuple)) and len(row) > 1]
+        else:
+            url = YAHOO_CHART.format(ticker=requests.utils.quote(spec["id"], safe="=-."))
+            payload = _get_json(url, {"range": "1d", "interval": "5m", "events": "div,splits"})
+            result = ((payload.get("chart") or {}).get("result") or [None])[0] or {}
+            quotes = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
+            values = [safe_float(value) for value in (quotes.get("close") or [])]
+        return [value for value in values if value is not None][-max(2, int(limit)):]
+    except Exception:
+        # The live quote remains useful even when the history endpoint is unavailable.
+        return []
 
 
 def fetch_live(spec: dict) -> dict:
@@ -3820,6 +3862,7 @@ def render_live_frame(
     error: Optional[str] = None,
     interactive: bool = True,
     interval: float = 60.0,
+    history: Optional[list[float]] = None,
 ) -> None:
     price = safe_float(tick.get("price"))
     chg = safe_float(tick.get("change_pct"))
@@ -3853,6 +3896,11 @@ def render_live_frame(
         row.append(" ")
         row.append(fmt_price(hi), style="dim")
         console.print(row)
+    chart = plot_chart((history or [])[-120:], width=max(30, min(console.width - 8, 72)), height=8, title="Recent price movement") if len(history or []) >= 2 else ""
+    if chart:
+        console.print()
+        console.print(Text("  PRICE HISTORY", style="bold"))
+        console.print(chart, markup=False, highlight=False)
     if tick.get("stale"):
         console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))
     if error:
@@ -3886,6 +3934,7 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
             return
         render_live_frame(spec, tick, 0.0, console, interactive=False, interval=interval)
         return
+    history = fetch_live_history(spec)
     if not interactive:
         ticks = max_ticks or 1
         for i in range(ticks):
@@ -3896,7 +3945,11 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     Panel(Text(str(exc)), title="Live ticker", title_align="left", border_style="red", box=box.ROUNDED)
                 )
                 return
-            render_live_frame(spec, tick, i * interval, console, interactive=False, interval=interval)
+            price = safe_float(tick.get("price"))
+            if price is not None:
+                history.append(price)
+                history = history[-120:]
+            render_live_frame(spec, tick, i * interval, console, interactive=False, interval=interval, history=history)
             if i + 1 < ticks and interval > 0:
                 time.sleep(interval)
         return
@@ -3925,8 +3978,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
         return False
 
     out = sys.stdout
-    out.write("\x1b[?1049h\x1b[?25l")
-    out.flush()
+    owns_alt_screen = not _ALT_SCREEN_ACTIVE
+    if owns_alt_screen:
+        out.write("\x1b[?1049h\x1b[?25l")
+        out.flush()
     start = time.time()
     last: Optional[dict] = None
     last_err: Optional[str] = None
@@ -3954,6 +4009,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                 if worker is not None and state["done"]:
                     if state["tick"] is not None:
                         last = state["tick"]
+                        price = safe_float(last.get("price"))
+                        if price is not None:
+                            history.append(price)
+                            history = history[-120:]
                         last_err = None
                     else:
                         last_err = state["err"]
@@ -3961,7 +4020,7 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     worker = None
                     next_fetch = time.time() + max(0.2, interval)
                 if last is not None:
-                    render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
+                    render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval, history=history)
                 else:
                     console.clear()
                     console.print()
@@ -3983,8 +4042,9 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                         return
                     time.sleep(0.05)
     finally:
-        out.write("\x1b[?25h\x1b[?1049l")
-        out.flush()
+        if owns_alt_screen:
+            out.write("\x1b[?25h\x1b[?1049l")
+            out.flush()
 
 
 # ---- Glossary ----------------------------------------------------------------
@@ -5103,8 +5163,8 @@ def _main_impl(argv: Optional[list[str]] = None) -> int:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.print_help()
             return 0
-        _clear_startup_screen(console)
-        return interactive_main(console)
+        with _alternate_screen():
+            return interactive_main(console)
     except _Quit:
         return 0
     except KeyboardInterrupt:
@@ -5113,7 +5173,7 @@ def _main_impl(argv: Optional[list[str]] = None) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Run StockCrypto in the current terminal without switching screen buffers."""
+    """Run StockCrypto, isolating interactive menus from shell scrollback."""
     return _main_impl(argv)
 
 
