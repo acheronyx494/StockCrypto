@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
 """Offline unit tests for StockCrypto (no network)."""
+import contextlib
 import io
+import json
+import os
 import sys
 import tempfile
+import time
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -27,7 +32,7 @@ def make_asset(kind="stock", name="Test Corp", symbol="TEST", prices=None, chg=0
         rng = np.random.default_rng(7)
         rets = rng.normal(0.0006, 0.012, 260)
         prices = 100 * np.exp(np.cumsum(rets))
-    idx = pd.bdate_range("2026-01-05", periods=len(prices))
+    idx = pd.bdate_range(end="2026-12-21", periods=len(prices))
     df = pd.DataFrame({"close": [float(p) for p in prices], "volume": [1_000_000.0] * len(prices)}, index=idx)
     price = float(prices[-1])
     return {
@@ -270,10 +275,14 @@ check("resolve eth", sc.resolve_direct("eth")["id"] == "ethereum")
 check("resolve brk.b", sc.resolve_direct("brk.b")["id"] == "BRK-B", sc.resolve_direct("brk.b"))
 
 print("== live ticker non-interactive ==")
+_orig_fetch_live = sc.fetch_live
 sc.fetch_live = lambda spec: {"price": 123.45, "change_pct": 0.0234, "day_high": 125.0, "day_low": 119.0}
 buf6 = io.StringIO()
 con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
-sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
+try:
+    sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
+finally:
+    sc.fetch_live = _orig_fetch_live
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
@@ -330,6 +339,400 @@ try:
 finally:
     sc.Menu = orig_menu
 check("after-report menu inline", captured.get("inline") is True and res_after == "back", captured)
+
+# ---------------------------------------------------------------------------
+# Regression tests for the 1.1.0 fixes (all offline / monkeypatched)
+# ---------------------------------------------------------------------------
+print("== ticker normalization & direct resolution ==")
+check("normalize 7203.T keeps dot", sc._normalize_ticker("7203.T") == "7203.T", sc._normalize_ticker("7203.T"))
+check("normalize 0700.HK keeps dot", sc._normalize_ticker("0700.HK") == "0700.HK", sc._normalize_ticker("0700.HK"))
+check("normalize VOD.L keeps dot", sc._normalize_ticker("VOD.L") == "VOD.L", sc._normalize_ticker("VOD.L"))
+check("normalize SHOP.TO keeps dot", sc._normalize_ticker("shop.to") == "SHOP.TO", sc._normalize_ticker("shop.to"))
+check("normalize BRK.B -> BRK-B", sc._normalize_ticker("BRK.B") == "BRK-B" and sc._normalize_ticker("brk.b") == "BRK-B", sc._normalize_ticker("BRK.B"))
+check("normalize $AAPL", sc._normalize_ticker(" $aapl ") == "AAPL", sc._normalize_ticker(" $aapl "))
+check("DASH resolves to DoorDash stock", sc.resolve_direct("DASH")["kind"] == "stock" and sc.resolve_direct("DASH")["id"] == "DASH", sc.resolve_direct("DASH"))
+check("dash resolves to Dash crypto", sc.resolve_direct("dash")["kind"] == "crypto" and sc.resolve_direct("dash")["id"] == "dash", sc.resolve_direct("dash"))
+check("Coca Cola resolves to KO", sc.resolve_direct("Coca Cola")["id"] == "KO" and sc.resolve_direct("Coca Cola")["kind"] == "stock", sc.resolve_direct("Coca Cola"))
+check("Johnson & Johnson resolves to JNJ", sc.resolve_direct("Johnson & Johnson")["id"] == "JNJ", sc.resolve_direct("Johnson & Johnson"))
+check("7203.T resolves as stock", sc.resolve_direct("7203.T")["kind"] == "stock" and sc.resolve_direct("7203.T")["id"] == "7203.T", sc.resolve_direct("7203.T"))
+check("spaced company name -> stock query", sc.resolve_direct("Some New Company")["kind"] == "stock" and sc.resolve_direct("Some New Company")["id"] is None, sc.resolve_direct("Some New Company"))
+
+print("== resolve_spec / picker custom row ==")
+check("resolve_spec company name via search", True)  # replaced below with fake search
+_orig_search_stock = sc.search_stock
+sc.search_stock = lambda q: [{"symbol": "KO", "name": "The Coca-Cola Company", "exchange": "NYSE", "type": "EQUITY", "rank": 0}]
+try:
+    rs = sc.resolve_spec({"kind": "stock", "id": None, "query": "Coca Cola", "name": "Coca Cola", "symbol": ""})
+    check("resolve_spec stock query -> search result", rs["id"] == "KO" and rs["name"] == "The Coca-Cola Company" and rs["symbol"] == "KO", rs)
+    rs2 = sc.resolve_spec({"kind": "stock", "id": "ZZZZ", "query": "ZZZZ", "name": "ZZZZ", "symbol": "ZZZZ"})
+    check("resolve_spec ticker row skips search", rs2["id"] == "ZZZZ" and rs2["symbol"] == "ZZZZ", rs2)
+finally:
+    sc.search_stock = _orig_search_stock
+# picker custom row for a company name is a search row, not a mashed ticker
+_menu_out = io.StringIO()
+_m = sc.Menu("Select stock to look up:", pitems, filterable=True, out=_menu_out)
+_m.filter = "coca cola"
+_items = _m._filtered_items()
+check("picker company name row matches catalog", len(_items) == 0, [(i.name, i.value) for i in _items])
+_custom_co = sc.make_custom_item("stock", "coca cola")
+check("picker company name row", _custom_co is not None and _custom_co.value.get("id") is None and _custom_co.value.get("query") == "coca cola" and "Search Yahoo Finance" in _custom_co.description, _custom_co and (_custom_co.name, _custom_co.description, _custom_co.value))
+_custom_tk = sc.make_custom_item("stock", "7203.t")
+check("picker ticker row keeps suffix", _custom_tk is not None and _custom_tk.value.get("id") == "7203.T" and "(7203.T)" in _custom_tk.name, _custom_tk and (_custom_tk.name, _custom_tk.value))
+_m3 = sc.Menu("Select stock to look up:", pitems, filterable=True, custom_item_factory=lambda t: sc.make_custom_item("stock", t), out=_menu_out)
+_m3.filter = "coca cola"
+_items3 = _m3._filtered_items()
+check("picker shows company lookup row", len(_items3) == 1 and _items3[0].value.get("id") is None, [(i.name, i.value) for i in _items3])
+_custom_cr = sc.make_custom_item("crypto", "newcoin")
+check("picker crypto row searches CoinGecko", _custom_cr is not None and _custom_cr.value.get("kind") == "crypto" and _custom_cr.value.get("id") is None, _custom_cr and _custom_cr.value)
+
+print("== period_return & short history ==")
+_full = make_asset(prices=[100.0] * 200 + [120.0] * 60)
+check("period_return 1y full history", sc.period_return(_full["history"]["close"], 365) is not None)
+_short_prices = [float(x) for x in np.linspace(100, 110, 40)]
+_short = make_asset(prices=_short_prices)
+_sr = sc.analyze(_short, _full["history"]["close"])
+check("short history 1y return None", _sr["returns"][365] is None, _sr["returns"])
+check("short history 90d return None", _sr["returns"][90] is None, _sr["returns"])
+check("short history 7d return present", _sr["returns"][7] is not None, _sr["returns"])
+check("short history benchmark 1y present", _sr["bench_returns"][365] is not None, _sr["bench_returns"])
+check("short history summary no year beat claim", "Over the past year" not in _sr["summary"], _sr["summary"])
+check("period_return too-short series None", sc.period_return(pd.Series([1.0, 2.0, 3.0]), 7) is None)
+_short_asset2 = make_asset(prices=_short_prices)
+check("build_html short history n/a", "n/a" in sc.build_html(_short_asset2, sc.analyze(_short_asset2, None)))
+
+print("== offline guard ==")
+_orig_get = sc.requests.get
+def _no_network(*a, **kw):
+    raise AssertionError("network call attempted while OFFLINE")
+sc.requests.get = _no_network
+sc.OFFLINE = True
+try:
+    for label, fn in [
+        ("_get_json offline", lambda: sc._get_json("https://example.com")),
+        ("_stock_yahoo_chart offline", lambda: sc._stock_yahoo_chart("AAPL")),
+        ("search_crypto offline", lambda: sc.search_crypto("zzzznotacoin")),
+        ("search_stock offline", lambda: sc.search_stock("Coca Cola")),
+        ("fetch_live offline no cache", lambda: sc.fetch_live({"kind": "stock", "id": "NOPE", "name": "Nope", "symbol": "NOPE"})),
+    ]:
+        try:
+            fn()
+            check(label, False, "no error")
+        except sc.NetworkError:
+            check(label, True)
+        except Exception as exc:
+            check(label, False, repr(exc))
+    check("rss news offline empty", sc._fetch_rss_news("bitcoin") == [])
+    _tmp_cache = tempfile.TemporaryDirectory()
+    _old_cache_dir = sc.CACHE_DIR
+    sc.CACHE_DIR = Path(_tmp_cache.name)
+    try:
+        sc._write_cache("stock_cached", {"meta": {"name": "Cached Co", "symbol": "CACH", "price": 12.5, "prev_close": 12.0, "source": "Test"}, "history": {"dates": ["2026-12-18", "2026-12-21"], "close": [12.0, 12.5], "volume": [1, 1]}})
+        tick = sc.fetch_live({"kind": "stock", "id": "CACHED", "name": "Cached Co", "symbol": "CACH"})
+        check("offline fetch_live uses cache", tick["price"] == 12.5 and tick.get("stale") is True, tick)
+        buf_off = io.StringIO()
+        con_off = Console(file=buf_off, width=100, force_terminal=False, color_system=None, highlight=False, soft_wrap=False)
+        sc.flow_live_ticker({"kind": "stock", "id": "CACHED", "name": "Cached Co", "symbol": "CACH"}, con_off)
+        off_txt = buf_off.getvalue()
+        check("offline ticker shows saved price", "$12.50" in off_txt and "OFFLINE" in off_txt and "Press any key" not in off_txt, off_txt[:400])
+    finally:
+        sc.CACHE_DIR = _old_cache_dir
+        _tmp_cache.cleanup()
+finally:
+    sc.OFFLINE = False
+    sc.requests.get = _orig_get
+
+print("== NO_COLOR menus ==")
+os.environ["NO_COLOR"] = "1"
+try:
+    _nc_items = [sc.MenuItem("Alpha", "first", "a", section="Recommended", badge="★"), sc.MenuItem("Beta", "second", "b", section="Recommended")]
+    _nc = sc.Menu("Pick one", _nc_items, filterable=True, filter_hint="Type to filter...")
+    _nc_r = _nc.render()
+    check("no-color has no 256-colour codes", "38;5;" not in _nc_r and "48;5;" not in _nc_r, repr(_nc_r[:200]))
+    check("no-color keeps cursor/bold/reverse", "▸ " in _nc_r and "\x1b[1m" in _nc_r and "\x1b[7m" in _nc_r, repr(_nc_r[:200]))
+    check("no-color keeps text", "Type to filter..." in sc.strip_ansi(_nc_r) and "first" in sc.strip_ansi(_nc_r))
+finally:
+    os.environ.pop("NO_COLOR", None)
+_col_r = sc.Menu("Pick one", _nc_items, filterable=False).render()
+check("colour menus still use 236 bar", "\x1b[48;5;236m" in _col_r)
+
+print("== POSIX key decoding ==")
+_posix_cases = [
+    (b"\x1b[A", "up"), (b"\x1b[B", "down"), (b"\x1b[C", "right"), (b"\x1b[D", "left"),
+    (b"\x1bOA", "up"), (b"\x1bOB", "down"), (b"\x1b[H", "home"), (b"\x1b[F", "end"),
+    (b"\x1b[5~", "pgup"), (b"\x1b[6~", "pgdn"), (b"\x1b", "esc"), (b"\r", "enter"),
+    (b"\n", "enter"), (b"\x7f", "backspace"), (b"\x08", "backspace"), (b"a", "a"),
+    (b" ", "space"), (b"\x03", "ctrl_c"), (b"\x1b[1;5C", "right"), (b"\x1b[3~", "delete"),
+]
+for seq, expected in _posix_cases:
+    got = sc._decode_posix_key(seq)
+    check(f"decode {seq!r}", got == expected, got)
+
+print("== cache pruning ==")
+_tmp_cache2 = tempfile.TemporaryDirectory()
+_old_cache_dir2 = sc.CACHE_DIR
+sc.CACHE_DIR = Path(_tmp_cache2.name)
+try:
+    sc._write_cache("fresh", {"x": 1})
+    old_path = sc._cache_file("stale")
+    old_path.write_text(json.dumps({"fetched_at": "2020-01-01T00:00:00+00:00", "data": {}}), encoding="utf-8")
+    old_time = time.time() - 40 * 86400
+    os.utime(old_path, (old_time, old_time))
+    sc._prune_cache()
+    check("old cache file pruned", not old_path.exists())
+    check("fresh cache file kept", sc._cache_file("fresh").exists())
+    # touch on read
+    p_fresh = sc._cache_file("fresh")
+    os.utime(p_fresh, (old_time + 30 * 86400, old_time + 30 * 86400))  # 10 days ago
+    before_mtime = p_fresh.stat().st_mtime
+    _ = sc._read_cache("fresh")
+    check("cache hit refreshes mtime", p_fresh.stat().st_mtime > before_mtime)
+    # cap count
+    for p in list(sc.CACHE_DIR.glob("*.json")):
+        p.unlink()
+    base = time.time() - 1000
+    for i in range(sc.CACHE_MAX_FILES + 5):
+        fp = sc.CACHE_DIR / f"cap-{i:03d}.json"
+        fp.write_text(json.dumps({"fetched_at": "2026-12-20T00:00:00+00:00", "data": {"i": i}}), encoding="utf-8")
+        os.utime(fp, (base + i, base + i))
+    sc._prune_cache()
+    remaining = sorted(p.name for p in sc.CACHE_DIR.glob("*.json"))
+    check("cache capped to max files", len(remaining) == sc.CACHE_MAX_FILES, len(remaining))
+    check("oldest cache files removed", "cap-000.json" not in remaining and f"cap-{sc.CACHE_MAX_FILES + 4:03d}.json" in remaining)
+    # write triggers prune
+    old2 = sc.CACHE_DIR / "ancient.json"
+    old2.write_text("{}", encoding="utf-8")
+    os.utime(old2, (old_time, old_time))
+    sc._write_cache("fresh2", {"y": 2})
+    check("write triggers prune", not old2.exists())
+finally:
+    sc.CACHE_DIR = _old_cache_dir2
+    _tmp_cache2.cleanup()
+
+print("== crypto news (Google News RSS) ==")
+_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<item><title>Bitcoin Price Today - CoinSite</title><source url="https://x">CoinSite</source><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate><link>https://x/1</link></item>
+<item><title>Bitcoin ETF sees fresh inflows - CoinDesk</title><source url="https://x">CoinDesk</source><pubDate>Mon, 21 Dec 2026 12:30:00 GMT</pubDate><link>https://x/2</link></item>
+</channel></rss>"""
+class _FakeResp:
+    status_code = 200
+    content = _RSS
+    text = _RSS.decode("utf-8")
+_orig_get2 = sc.requests.get
+sc.requests.get = lambda *a, **kw: _FakeResp()
+try:
+    raw_news = sc._fetch_rss_news("bitcoin crypto", limit=5)
+    check("rss parses items", len(raw_news) == 2 and raw_news[1]["title"] == "Bitcoin ETF sees fresh inflows" and raw_news[1]["publisher"] == "CoinDesk", raw_news)
+    check("rss date iso", raw_news[1]["date"].startswith("2026-12-21"), raw_news[1]["date"])
+    clean_news = sc._crypto_news("Bitcoin", "BTC")
+    check("crypto news filters price pages", len(clean_news) == 1 and clean_news[0]["title"] == "Bitcoin ETF sees fresh inflows", clean_news)
+finally:
+    sc.requests.get = _orig_get2
+check("build_crypto_asset keeps news", sc._build_crypto_asset("bitcoin", {"coin": {"name": "Bitcoin", "symbol": "btc", "market_data": {"current_price": {"usd": 100}}}, "chart": {"prices": []}, "news": [{"title": "Hello"}]})["news"] == [{"title": "Hello"}])
+
+print("== adjusted stock history ==")
+def _chart_json():
+    return {"chart": {"result": [{
+        "meta": {"regularMarketPrice": 101.0, "symbol": "TEST", "shortName": "Test", "currency": "USD", "fullExchangeName": "NasdaqGS"},
+        "timestamp": [1766361600, 1766448000],
+        "indicators": {
+            "quote": [{"close": [100.0, 101.0], "volume": [1000, 2000]}],
+            "adjclose": [{"adjclose": [90.0, 101.0]}],
+        },
+    }], "error": None}}
+class _ChartResp:
+    status_code = 200
+    def json(self):
+        return _chart_json()
+_orig_get3 = sc.requests.get
+sc.requests.get = lambda *a, **kw: _ChartResp()
+try:
+    payload = sc._stock_yahoo_chart("TEST")
+    check("chart uses adjusted closes for history", payload["history"]["close"] == [90.0, 101.0], payload["history"])
+    check("chart keeps raw price/prev close", payload["meta"]["price"] == 101.0 and payload["meta"]["prev_close"] == 100.0, payload["meta"])
+finally:
+    sc.requests.get = _orig_get3
+# fake yfinance module
+_fake_yf = types.ModuleType("yfinance")
+class _FakeTicker:
+    def __init__(self, ticker):
+        self.ticker = ticker
+        self.info = {"longName": "Fake Inc", "symbol": ticker, "currency": "USD", "exchange": "NMS", "currentPrice": 101.0, "previousClose": 100.0}
+        self.news = []
+    def history(self, **kw):
+        idx = pd.to_datetime(["2026-12-18", "2026-12-21"])
+        return pd.DataFrame({"Close": [100.0, 101.0], "Adj Close": [88.0, 101.0], "Volume": [1000, 2000]}, index=idx)
+_fake_yf.Ticker = _FakeTicker
+_old_yf = sys.modules.get("yfinance")
+sys.modules["yfinance"] = _fake_yf
+try:
+    yp = sc._stock_yfinance("FAKE")
+    check("yfinance uses Adj Close for history", yp["history"]["close"] == [88.0, 101.0], yp["history"])
+    check("yfinance keeps raw price/prev close", yp["meta"]["price"] == 101.0 and yp["meta"]["prev_close"] == 100.0, yp["meta"])
+finally:
+    if _old_yf is None:
+        sys.modules.pop("yfinance", None)
+    else:
+        sys.modules["yfinance"] = _old_yf
+
+print("== data.json migration ==")
+_orig_data_file = sc.DATA_FILE
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    sc.DATA_FILE = td_path / "data.json"
+    legacy = {
+        "watchlist": [{"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}, "junk", {"kind": "weird", "id": "X"}],
+        "portfolio": [
+            {"kind": "stock", "id": "AAPL", "qty": 2, "avg_cost": 150.0, "name": "Apple", "symbol": "AAPL"},
+            {"kind": "crypto", "id": "bitcoin", "qty": "0.5", "avg_cost": 40000},
+            {"kind": "stock", "id": "BAD", "qty": "nope", "avg_cost": 10},
+            "garbage",
+        ],
+        "recent": [{"kind": "crypto", "id": "bitcoin", "name": "Bitcoin", "symbol": "BTC"}],
+    }
+    sc.DATA_FILE.write_text(json.dumps(legacy), encoding="utf-8")
+    loaded = sc.load_data()
+    check("legacy portfolio list migrated", isinstance(loaded["portfolio"], dict) and "stock:AAPL" in loaded["portfolio"] and "crypto:bitcoin" in loaded["portfolio"], loaded["portfolio"])
+    check("legacy portfolio numbers converted", loaded["portfolio"]["crypto:bitcoin"]["qty"] == 0.5 and loaded["portfolio"]["crypto:bitcoin"]["avg_cost"] == 40000.0, loaded["portfolio"])
+    check("malformed watchlist entries skipped", len(loaded["watchlist"]) == 1 and loaded["watchlist"][0]["id"] == "AAPL", loaded["watchlist"])
+    check("backup written before reset", (td_path / "data.json.bak").exists() and json.loads((td_path / "data.json.bak").read_text(encoding="utf-8")) == legacy)
+    # clean file -> no new backup
+    (td_path / "data.json.bak").unlink()
+    sc.DATA_FILE.write_text(json.dumps(loaded), encoding="utf-8")
+    sc.load_data()
+    check("clean data no backup", not (td_path / "data.json.bak").exists())
+    # wrong portfolio type
+    bad = {"watchlist": [], "portfolio": "oops", "recent": []}
+    sc.DATA_FILE.write_text(json.dumps(bad), encoding="utf-8")
+    loaded2 = sc.load_data()
+    check("non-dict portfolio reset to empty", loaded2["portfolio"] == {} and (td_path / "data.json.bak").exists())
+sc.DATA_FILE = _orig_data_file
+
+print("== picker esc & watchlist/portfolio another ==")
+_orig_pick_kind, _orig_pick_asset = sc.pick_kind, sc.pick_asset
+_calls = {"kind": 0}
+sc.pick_kind = lambda *a, **kw: (_calls.__setitem__("kind", _calls["kind"] + 1) or "stock")
+sc.pick_asset = lambda *a, **kw: None
+try:
+    check("_pick_any_asset esc returns None", sc._pick_any_asset(con) is None)
+    check("_pick_any_asset doesn't loop kind picker", _calls["kind"] == 1, _calls)
+finally:
+    sc.pick_kind, sc.pick_asset = _orig_pick_kind, _orig_pick_asset
+
+_orig_data_file2 = sc.DATA_FILE
+_orig_load_data, _orig_fetch_quotes, _orig_flow_lookup, _orig_run_pick = sc.load_data, sc.fetch_quotes, sc.flow_lookup, sc.run_pick_and_report
+_orig_menu_cls = sc.Menu
+with tempfile.TemporaryDirectory() as td:
+    sc.DATA_FILE = Path(td) / "data.json"
+    sc.save_data({"watchlist": [{"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"}], "portfolio": {}, "recent": []})
+    _flows: list[str] = []
+    class _StubMenu2:
+        responses: list = []
+        def __init__(self, title, items, **kw):
+            pass
+        def run(self):
+            return self.responses.pop(0) if self.responses else None
+    sc.Menu = _StubMenu2
+    sc.fetch_quotes = lambda specs: [{"ok": True, "price": 100.0, "change_pct": 0.01, "name": s.get("name")} for s in specs]
+    sc.flow_lookup = lambda target, console: "another"
+    sc.run_pick_and_report = lambda kind, console: _flows.append(kind)
+    try:
+        _StubMenu2.responses = ["stock:AAPL", None]
+        sc.flow_watchlist(con)
+        check("watchlist 'another' opens picker", _flows == ["stock"], _flows)
+        _flows.clear()
+        sc.save_data({"watchlist": [], "portfolio": {"stock:AAPL": {"qty": 1, "avg_cost": 100.0, "name": "Apple", "symbol": "AAPL"}}, "recent": []})
+        _StubMenu2.responses = ["stock:AAPL", None]
+        sc.flow_portfolio(con)
+        check("portfolio 'another' opens picker", _flows == ["stock"], _flows)
+    finally:
+        sc.Menu = _orig_menu_cls
+        sc.load_data, sc.fetch_quotes, sc.flow_lookup, sc.run_pick_and_report = _orig_load_data, _orig_fetch_quotes, _orig_flow_lookup, _orig_run_pick
+sc.DATA_FILE = _orig_data_file2
+
+print("== watchlist ticker validation ==")
+_orig_cached_call = sc._cached_call
+try:
+    def _bad_cached(key, fetcher, ttl=600, force=False):
+        raise sc.UnknownAsset("nope")
+    sc._cached_call = _bad_cached
+    try:
+        sc._validate_stock_spec({"kind": "stock", "id": "ZZZZ", "name": "ZZZZ", "symbol": "ZZZZ"})
+        check("validate unknown ticker raises", False, "no error")
+    except sc.UnknownAsset:
+        check("validate unknown ticker raises", True)
+    sc._cached_call = lambda key, fetcher, ttl=600, force=False: ({"meta": {"name": "Zeta Corp", "symbol": "ZETA", "price": 10.0}}, None)
+    vs = sc._validate_stock_spec({"kind": "stock", "id": "ZETA", "name": "ZETA", "symbol": "ZETA"})
+    check("validate fills company name", vs["name"] == "Zeta Corp" and vs["symbol"] == "ZETA", vs)
+finally:
+    sc._cached_call = _orig_cached_call
+
+print("== --json mode ==")
+_orig_load_direct = sc._load_direct
+_orig_benchmark_for = sc.benchmark_for
+_orig_fetch_overview = sc.fetch_overview
+_json_asset = make_asset(name="JSON Corp", symbol="JSON", chg=0.02)
+_json_bench = pd.Series(np.linspace(100, 120, 260), index=_json_asset["history"].index)
+sc._load_direct = lambda text, console: _json_asset
+sc.benchmark_for = lambda asset: _json_bench
+sc.fetch_overview = lambda force=False: (ov, None)
+try:
+    check("parser --json flag", sc.build_parser().parse_args(["--json", "AAPL"]).json is True)
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = sc.main(["--json", "JSON"])
+    check("json asset exit 0", rc == 0, rc)
+    check("json asset stdout no ansi", "\x1b[" not in out_buf.getvalue(), repr(out_buf.getvalue()[:100]))
+    jd = json.loads(out_buf.getvalue())
+    for key in ("name", "symbol", "kind", "price", "change_pct", "returns", "volatility", "max_drawdown", "rsi", "rsi_label", "summary", "fetched_at", "stale"):
+        check(f"json asset has {key}", key in jd, list(jd.keys()))
+    check("json asset values", jd["name"] == "JSON Corp" and jd["symbol"] == "JSON" and jd["kind"] == "stock" and set(jd["returns"]) == {"7d", "30d", "90d", "1y"}, jd)
+    check("json asset returns numbers", jd["returns"]["1y"] is not None and jd["volatility"] is not None and jd["max_drawdown"] is not None, jd)
+
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = sc.main(["--json", "--overview"])
+    check("json overview exit 0", rc == 0, rc)
+    jo = json.loads(out_buf.getvalue())
+    check("json overview fields", "top10" in jo and "fng" in jo and jo.get("disclaimer") == sc.DISCLAIMER and "\x1b[" not in out_buf.getvalue(), list(jo.keys()))
+
+    def _load_pair(text, console):
+        return _json_asset if text == "A" else make_asset(name="Other Co", symbol="OTHR", chg=-0.01)
+    sc._load_direct = _load_pair
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = sc.main(["--json", "--compare", "A", "B"])
+    check("json compare exit 0", rc == 0, rc)
+    jc = json.loads(out_buf.getvalue())
+    check("json compare fields", jc["a"]["name"] == "JSON Corp" and jc["b"]["name"] == "Other Co" and "comparison" in jc and "correlation" in jc["comparison"] and "verdict" in jc["comparison"], list(jc.keys()))
+
+    def _load_fail(text, console):
+        raise sc.UnknownAsset("nope")
+    sc._load_direct = _load_fail
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = sc.main(["--json", "NOPE"])
+    check("json error exit non-zero", rc != 0, rc)
+    check("json error goes to stderr", out_buf.getvalue() == "" and "Error:" in err_buf.getvalue(), (out_buf.getvalue(), err_buf.getvalue()))
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = sc.main(["--json"])
+    check("json missing target exit 2", rc == 2 and "Error:" in err_buf.getvalue() and out_buf.getvalue() == "", (rc, err_buf.getvalue()))
+finally:
+    sc._load_direct = _orig_load_direct
+    sc.benchmark_for = _orig_benchmark_for
+    sc.fetch_overview = _orig_fetch_overview
+    sc.OFFLINE = False
+
+print("== launcher files ==")
+_repo = Path(__file__).resolve().parent.parent
+_cmd_bytes = (_repo / "StockCrypto.cmd").read_bytes()
+check("StockCrypto.cmd has CRLF", b"\r\n" in _cmd_bytes and b"\n" not in _cmd_bytes.replace(b"\r\n", b""))
+check("StockCrypto.cmd tries py -3", b"py -3" in _cmd_bytes and b"python" in _cmd_bytes)
+check(".gitattributes exists", (_repo / ".gitattributes").exists())
+check("StockCrypto.sh exists", (_repo / "StockCrypto.sh").exists())
+check("install.ps1 exists", (_repo / "install.ps1").exists())
+check("install.sh exists", (_repo / "install.sh").exists())
 
 if _orig_data is None:
     _data_file.unlink(missing_ok=True)

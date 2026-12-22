@@ -4,6 +4,8 @@ __pycache__/
 cache/
 reports/
 data.json
+data.json.bak
+.venv/
 
 # Build / packaging
 dist/

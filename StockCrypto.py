@@ -26,7 +26,9 @@ import re
 import shutil
 import sys
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -58,7 +60,7 @@ except ImportError as _exc:  # pragma: no cover
 # Constants
 # ---------------------------------------------------------------------------
 APP_NAME = "StockCrypto"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
@@ -66,7 +68,8 @@ DATA_FILE = BASE_DIR / "data.json"
 
 CACHE_TTL = 600          # seconds a cached asset stays "fresh"
 OVERVIEW_TTL = 300
-CACHE_TTL = 600
+CACHE_MAX_AGE_DAYS = 30  # cached files not used for this long get cleaned up
+CACHE_MAX_FILES = 200
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -74,17 +77,31 @@ USER_AGENT = (
 
 CG_BASE = "https://api.coingecko.com/api/v3"
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+YAHOO_SEARCH = "https://query2.finance.yahoo.com/v1/finance/search"
 STOOQ_CSV = "https://stooq.com/q/d/l/?s={ticker}.us&i=d"
 FNG_URL = "https://api.alternative.me/fng/?limit=1"
+GOOGLE_NEWS_RSS = "https://news.google.com/rss/search"
 
 DISCLAIMER = "Not financial advice — prices can be delayed or wrong."
 OFFLINE = False          # set by --offline
+
+# Yahoo keeps exchange suffixes like 7203.T or VOD.L, but US share classes use
+# a dash instead of a dot (BRK.B -> BRK-B). Anything in this set is a real
+# exchange suffix and must keep its dot.
+EXCHANGE_SUFFIXES = {
+    "T", "L", "TO", "V", "HK", "DE", "F", "SG", "MU", "BE", "DU", "HM", "HA",
+    "AX", "NS", "BO", "KS", "KQ", "TW", "TWO", "SS", "SZ", "SW", "PA", "AS",
+    "BR", "LS", "MC", "MI", "ST", "OL", "CO", "HE", "VI", "WA", "IS", "SN",
+    "SA", "MX", "BA", "SI", "JK", "BK", "KL", "PS", "NZ", "AT", "TA", "PR",
+    "BD", "CA", "SR", "AE", "QA", "RO", "TL", "IC", "IR",
+}
 
 # ANSI 256-colour palette (matches Ollama's lipgloss dark theme)
 ANSI_RESET = "\x1b[0m"
 ANSI_BOLD = "\x1b[1m"
 ANSI_DIM = "\x1b[2m"
 ANSI_ITALIC = "\x1b[3m"
+ANSI_REVERSE = "\x1b[7m"
 
 
 def fg(n: int) -> str:
@@ -103,6 +120,31 @@ SECTION_STYLE = ANSI_BOLD + fg(249)
 SELECTED_STYLE = ANSI_BOLD + bg(236) + fg(255)
 BADGE_STYLE = fg(246)
 MORE_STYLE = ANSI_ITALIC + fg(246)
+
+
+def _menu_styles() -> dict[str, str]:
+    """Styles for the menu engine, dropping all colour codes when NO_COLOR is set."""
+    if os.environ.get("NO_COLOR"):
+        return {
+            "title": ANSI_BOLD,
+            "desc": "",
+            "help": "",
+            "section": ANSI_BOLD,
+            "selected": ANSI_BOLD + ANSI_REVERSE,
+            "badge": "",
+            "more": ANSI_ITALIC,
+            "hint": ANSI_ITALIC,
+        }
+    return {
+        "title": TITLE_STYLE,
+        "desc": DESC_STYLE,
+        "help": HELP_STYLE,
+        "section": SECTION_STYLE,
+        "selected": SELECTED_STYLE,
+        "badge": BADGE_STYLE,
+        "more": MORE_STYLE,
+        "hint": ANSI_ITALIC,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -344,16 +386,133 @@ def parse_iso(ts: Optional[str]) -> Optional[datetime]:
 # ---------------------------------------------------------------------------
 # Key reading + TUI engine (Ollama-style menus)
 # ---------------------------------------------------------------------------
-def read_key() -> str:
-    """Read one keypress on Windows (msvcrt) and return a normalized name."""
+def _decode_posix_key(seq: bytes) -> str:
+    """Turn raw bytes from a POSIX terminal into a key name."""
+    if not seq:
+        return ""
+    if seq.startswith(b"\x1b"):
+        s = seq.decode("ascii", "ignore")
+        if len(s) == 1:
+            return "esc"
+        if s.startswith("\x1b[") or s.startswith("\x1bO"):
+            final = s[-1]
+            mapped = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end"}
+            if final in mapped:
+                return mapped[final]
+        if s in ("\x1b[1~", "\x1b[7~"):
+            return "home"
+        if s in ("\x1b[4~", "\x1b[8~"):
+            return "end"
+        if s == "\x1b[5~":
+            return "pgup"
+        if s == "\x1b[6~":
+            return "pgdn"
+        if s == "\x1b[3~":
+            return "delete"
+        return ""
     try:
-        import msvcrt
-    except ImportError:  # non-Windows fallback: read a line
+        ch = seq.decode("utf-8")
+    except UnicodeDecodeError:
+        ch = seq.decode("latin-1", "ignore")
+    if ch in ("\r", "\n"):
+        return "enter"
+    if ch == "\x03":
+        return "ctrl_c"
+    if ch in ("\x7f", "\x08"):
+        return "backspace"
+    if ch == "\t":
+        return "tab"
+    if ch == " ":
+        return "space"
+    return ch
+
+
+@contextlib.contextmanager
+def _cbreak_stdin(raw: bool = False):
+    """Put a POSIX terminal into cbreak/raw mode for the duration of the block."""
+    if os.name == "nt":
+        yield
+        return
+    try:
+        import termios
+        import tty
+    except ImportError:
+        yield
+        return
+    try:
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+    except Exception:
+        yield
+        return
+    try:
+        if raw:
+            tty.setraw(fd)
+        else:
+            tty.setcbreak(fd)
+        yield
+    finally:
         try:
-            line = input()
-        except EOFError:
-            return "ctrl_c"
-        return "enter" if line == "" else line
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except Exception:
+            pass
+
+
+def _read_key_posix() -> str:
+    import select
+
+    fd = sys.stdin.fileno()
+    try:
+        first = os.read(fd, 1)
+    except OSError:
+        return "ctrl_c"
+    if not first:
+        return "ctrl_c"
+    if first == b"\x1b":
+        seq = first
+        # Give the rest of an escape sequence (arrow keys etc.) a moment to arrive.
+        for _ in range(6):
+            ready, _, _ = select.select([fd], [], [], 0.03)
+            if not ready:
+                break
+            try:
+                chunk = os.read(fd, 1)
+            except OSError:
+                break
+            if not chunk:
+                break
+            seq += chunk
+            if len(seq) >= 3 and (seq.endswith(b"~") or seq[-1:].isalpha()):
+                break
+        return _decode_posix_key(seq)
+    if first[0] >= 0xC0:  # multi-byte UTF-8 character
+        need = 1 if first[0] < 0xE0 else (2 if first[0] < 0xF0 else 3)
+        seq = first
+        for _ in range(need):
+            ready, _, _ = select.select([fd], [], [], 0.02)
+            if not ready:
+                break
+            seq += os.read(fd, 1)
+        return _decode_posix_key(seq)
+    return _decode_posix_key(first)
+
+
+def read_key() -> str:
+    """Read one keypress (msvcrt on Windows, termios on macOS/Linux)."""
+    if os.name != "nt":
+        if not sys.stdin.isatty():
+            try:
+                line = sys.stdin.readline()
+            except Exception:
+                return "ctrl_c"
+            if line == "":
+                return "ctrl_c"
+            line = line.rstrip("\r\n")
+            return "enter" if line == "" else line
+        with _cbreak_stdin(raw=True):
+            return _read_key_posix()
+
+    import msvcrt
 
     ch = msvcrt.getwch()
     if ch in ("\x00", "\xe0"):
@@ -473,19 +632,20 @@ class Menu:
 
     # -- rendering -------------------------------------------------------------
     def render(self) -> str:
+        st = _menu_styles()
         lines: list[str] = []
         if self.filterable:
-            shown = self.filter if self.filter else f"{ANSI_ITALIC}{self.filter_hint}{ANSI_RESET}"
-            lines.append(f"{TITLE_STYLE}{self.title}{ANSI_RESET} {shown}")
+            shown = self.filter if self.filter else f"{st['hint']}{self.filter_hint}{ANSI_RESET}"
+            lines.append(f"{st['title']}{self.title}{ANSI_RESET} {shown}")
         else:
-            lines.append(f"{TITLE_STYLE}{self.title}{ANSI_RESET}")
+            lines.append(f"{st['title']}{self.title}{ANSI_RESET}")
         lines.append("")
 
         items = self._filtered_items()
         if self.filter and items:
-            lines.append(f"  {SECTION_STYLE}Top Results{ANSI_RESET}")
+            lines.append(f"  {st['section']}Top Results{ANSI_RESET}")
         elif self.filter and not items:
-            lines.append(f"      {DESC_STYLE}(no matches){ANSI_RESET}")
+            lines.append(f"      {st['desc']}(no matches){ANSI_RESET}")
 
         start, end, remaining = self._window(items)
         bar_width = 0
@@ -499,24 +659,24 @@ class Menu:
             if not self.filter and it.section and it.section != last_section:
                 if last_section is not None:
                     lines.append("")
-                lines.append(f"  {SECTION_STYLE}{it.section}{ANSI_RESET}")
+                lines.append(f"  {st['section']}{it.section}{ANSI_RESET}")
                 last_section = it.section
             badge_txt = f" ({it.badge})" if it.badge else ""
             if idx == self.cursor:
                 content = f"  ▸ {it.name}{badge_txt}"
                 pad = " " * max(0, bar_width - len(content))
-                lines.append(f"{SELECTED_STYLE}{content}{pad}{ANSI_RESET}")
+                lines.append(f"{st['selected']}{content}{pad}{ANSI_RESET}")
             else:
-                badge = f" {BADGE_STYLE}({it.badge}){ANSI_RESET}" if it.badge else ""
+                badge = f" {st['badge']}({it.badge}){ANSI_RESET}" if it.badge else ""
                 lines.append(f"    {it.name}{badge}")
             if it.description:
-                lines.append(f"      {DESC_STYLE}{it.description}{ANSI_RESET}")
+                lines.append(f"      {st['desc']}{it.description}{ANSI_RESET}")
 
         if remaining > 0:
-            lines.append(f"      {MORE_STYLE}... and {remaining} more{ANSI_RESET}")
+            lines.append(f"      {st['more']}... and {remaining} more{ANSI_RESET}")
 
         lines.append("")
-        lines.append(f"{HELP_STYLE}{self.help_text}{ANSI_RESET}")
+        lines.append(f"{st['help']}{self.help_text}{ANSI_RESET}")
         return "\n".join(lines)
 
     def _visual_lines(self, text: str) -> int:
@@ -735,7 +895,8 @@ def pause(message: str = "Press Enter to continue…") -> None:
     """Wait for a keypress in a real terminal; no-op for piped input."""
     if not sys.stdin.isatty():
         return
-    sys.stdout.write(f"\n{HELP_STYLE}{message}{ANSI_RESET}")
+    help_style = "" if os.environ.get("NO_COLOR") else HELP_STYLE
+    sys.stdout.write(f"\n{help_style}{message}{ANSI_RESET}")
     sys.stdout.flush()
     while True:
         k = read_key()
@@ -1035,10 +1196,51 @@ def _read_cache(key: str) -> Optional[dict]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(payload, dict) and "fetched_at" in payload and "data" in payload:
+            try:
+                os.utime(path, None)  # mark as recently used so cleanup keeps it
+            except OSError:
+                pass
             return payload
     except Exception:
         pass
     return None
+
+
+def _prune_cache() -> None:
+    """Remove cache files that haven't been used in a while and cap the total count."""
+    if not CACHE_DIR.exists():
+        return
+    now = time.time()
+    max_age = CACHE_MAX_AGE_DAYS * 86400
+    entries: list[tuple[float, Path]] = []
+    try:
+        files = list(CACHE_DIR.iterdir())
+    except OSError:
+        return
+    for path in files:
+        try:
+            if not path.is_file():
+                continue
+            mtime = path.stat().st_mtime
+            if path.suffix == ".tmp":
+                if now - mtime > 3600:
+                    path.unlink(missing_ok=True)
+                continue
+            if path.suffix != ".json":
+                continue
+            if now - mtime > max_age:
+                path.unlink(missing_ok=True)
+                continue
+            entries.append((mtime, path))
+        except OSError:
+            continue
+    if len(entries) > CACHE_MAX_FILES:
+        entries.sort(key=lambda item: item[0])
+        for _mtime, path in entries[: len(entries) - CACHE_MAX_FILES]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _write_cache(key: str, data: Any) -> None:
@@ -1048,6 +1250,7 @@ def _write_cache(key: str, data: Any) -> None:
         tmp = _cache_file(key).with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         tmp.replace(_cache_file(key))
+        _prune_cache()
     except Exception:
         pass
 
@@ -1065,6 +1268,8 @@ def _cache_ts(payload: dict) -> Optional[datetime]:
 
 def _get_json(url: str, params: Optional[dict] = None, timeout: int = 15) -> Any:
     """GET a JSON document with one polite retry on 429/5xx/connection errors."""
+    if OFFLINE:
+        raise NetworkError("Offline mode is on — no internet requests.")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     last_error: Optional[Exception] = None
     for attempt in range(2):
@@ -1219,7 +1424,7 @@ def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = Non
         "stale_at": stale_at.strftime("%Y-%m-%d %H:%M") if stale_at else None,
         "history": df,
         "fundamentals": fundamentals,
-        "news": [],
+        "news": data.get("news") or [],
         "benchmark_kind": "crypto",
     }
 
@@ -1248,7 +1453,9 @@ def fetch_crypto(cid: str, force: bool = False) -> dict:
             f"{CG_BASE}/coins/{cid}/market_chart",
             {"vs_currency": "usd", "days": "365", "interval": "daily"},
         )
-        data = {"coin": coin, "chart": chart}
+        coin_name = coin.get("name") or cid.title()
+        coin_symbol = (coin.get("symbol") or cid).upper()
+        data = {"coin": coin, "chart": chart, "news": _crypto_news(coin_name, coin_symbol)}
         _write_cache(key, data)
         return _build_crypto_asset(cid, data, None)
     except UnknownAsset:
@@ -1257,6 +1464,76 @@ def fetch_crypto(cid: str, force: bool = False) -> dict:
         if cached is not None:
             return _build_crypto_asset(cid, cached["data"], _cache_ts(cached))
         raise
+
+
+def _fetch_rss_news(query: str, limit: int = 5) -> list[dict]:
+    """Grab headlines from Google News RSS (no API key). Returns [] on any failure."""
+    if OFFLINE:
+        return []
+    try:
+        resp = requests.get(
+            GOOGLE_NEWS_RSS,
+            params={"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"},
+            headers={"User-Agent": USER_AGENT},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.content)
+    except Exception:
+        return []
+    out: list[dict] = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        if not title:
+            continue
+        source_el = item.find("source")
+        publisher = (source_el.text or "").strip() if source_el is not None else ""
+        if publisher and title.endswith(" - " + publisher):
+            title = title[: -(len(publisher) + 3)].strip()
+        pub = (item.findtext("pubDate") or "").strip()
+        date_iso = pub
+        try:
+            date_iso = parsedate_to_datetime(pub).astimezone(timezone.utc).isoformat()
+        except Exception:
+            pass
+        out.append({
+            "title": title,
+            "publisher": publisher,
+            "date": date_iso,
+            "url": (item.findtext("link") or "").strip(),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+_CRYPTO_NEWS_JUNK = re.compile(
+    r"price today|live price|price & chart|price prediction|price charts|price range|"
+    r"crypto prediction|to usd live|price, news|forecast|price target|how to buy",
+    re.I,
+)
+
+
+def _crypto_news(name: str, symbol: str = "") -> list[dict]:
+    """Recent headlines for a coin, filtered to skip auto-generated price pages."""
+    queries = [f'"{name}" crypto', f"{name} {symbol} crypto".strip(), f"{name} {symbol}".strip()]
+    seen: set[str] = set()
+    for query in queries:
+        items = _fetch_rss_news(query, limit=10)
+        good = [it for it in items if not _CRYPTO_NEWS_JUNK.search(it["title"])]
+        if good:
+            out: list[dict] = []
+            for it in good:
+                if it["title"] in seen:
+                    continue
+                seen.add(it["title"])
+                out.append(it)
+                if len(out) >= 5:
+                    break
+            if out:
+                return out
+    return []
 
 
 def search_crypto(text: str) -> tuple[str, str, str]:
@@ -1288,8 +1565,57 @@ def _normalize_ticker(raw: str) -> str:
     t = (raw or "").strip().upper()
     t = re.sub(r"\s+", "", t)
     t = t.replace("$", "")
-    t = t.replace(".", "-")  # BRK.B -> BRK-B (Yahoo's convention for share classes)
+    if "." in t:
+        base, _, suffix = t.rpartition(".")
+        if base and (suffix in EXCHANGE_SUFFIXES or base.isdigit()):
+            return f"{base}.{suffix}"  # 7203.T, VOD.L, 0700.HK keep their dot
+        return f"{base}-{suffix}"      # BRK.B -> BRK-B (Yahoo's share-class style)
     return t
+
+
+def search_stock(text: str) -> list[dict]:
+    """Search Yahoo Finance by company name or partial ticker. No API key needed."""
+    q = (text or "").strip()
+    if not q:
+        raise UnknownAsset("Nothing to search for.")
+    data = _get_json(YAHOO_SEARCH, {"q": q, "quotesCount": "10", "newsCount": "0", "listsCount": "0"})
+    preferred = {"EQUITY": 0, "ETF": 1, "INDEX": 2, "MUTUALFUND": 3}
+    out: list[dict] = []
+    for item in data.get("quotes") or []:
+        if not isinstance(item, dict):
+            continue
+        symbol = (item.get("symbol") or "").strip().upper()
+        qtype = (item.get("quoteType") or "").upper()
+        if not symbol or qtype not in preferred:
+            continue
+        out.append({
+            "symbol": symbol,
+            "name": item.get("longname") or item.get("shortname") or symbol,
+            "exchange": _exchange_name(item.get("exchange") or item.get("exchDisp")),
+            "type": qtype,
+            "rank": preferred[qtype],
+        })
+    out.sort(key=lambda x: x["rank"])
+    return out[:6]
+
+
+def resolve_stock_query(text: str) -> tuple[str, str]:
+    """Company name or partial ticker -> (Yahoo symbol, company name)."""
+    q = (text or "").strip()
+    if not q:
+        raise UnknownAsset("No ticker given.")
+    try:
+        results = search_stock(q)
+    except NetworkError:
+        if OFFLINE:
+            raise
+        results = []
+    if results:
+        return results[0]["symbol"], results[0]["name"]
+    ticker = _normalize_ticker(q)
+    if re.search(r"\s", q) or not re.fullmatch(r"[A-Z0-9^][A-Z0-9.\-^=]{0,14}", ticker):
+        raise UnknownAsset(f"Couldn't find '{q}'.")
+    return ticker, ticker
 
 
 def _exchange_name(code: Any) -> str:
@@ -1350,9 +1676,18 @@ def _stock_yfinance(ticker: str) -> dict:
     except Exception:
         idx = pd.to_datetime(hist.index).tz_localize(None)
     idx = idx.normalize()
-    close = pd.to_numeric(hist["Close"], errors="coerce")
+    raw_close = pd.to_numeric(hist["Close"], errors="coerce")
+    # Use split/dividend-adjusted closes for history (returns, RSI, drawdown,
+    # charts), but keep raw closes around for the latest price fallback.
+    if "Adj Close" in hist.columns:
+        hist_close = pd.to_numeric(hist["Adj Close"], errors="coerce")
+        if hist_close.notna().sum() == 0:
+            hist_close = raw_close
+    else:
+        hist_close = raw_close
     vol = pd.to_numeric(hist["Volume"], errors="coerce") if "Volume" in hist.columns else pd.Series(np.nan, index=hist.index)
-    df = pd.DataFrame({"close": close.values, "volume": vol.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
+    df = pd.DataFrame({"close": hist_close.values, "volume": vol.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
+    raw_df = pd.DataFrame({"close": raw_close.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
     if df.empty:
         raise UnknownAsset(ticker)
     info: dict = {}
@@ -1371,9 +1706,9 @@ def _stock_yfinance(ticker: str) -> dict:
     price = safe_float(info.get("currentPrice")) or safe_float(info.get("regularMarketPrice"))
     prev_close = safe_float(info.get("previousClose")) or safe_float(info.get("regularMarketPreviousClose"))
     if price is None:
-        price = float(df["close"].iloc[-1])
-    if prev_close is None and len(df) >= 2:
-        prev_close = float(df["close"].iloc[-2])
+        price = float(raw_df["close"].iloc[-1]) if len(raw_df) else float(df["close"].iloc[-1])
+    if prev_close is None and len(raw_df) >= 2:
+        prev_close = float(raw_df["close"].iloc[-2])
     dividend_yield = None
     div_rate = safe_float(info.get("dividendRate"))
     if div_rate and price:
@@ -1413,9 +1748,11 @@ def _stock_yfinance(ticker: str) -> dict:
 
 
 def _stock_yahoo_chart(ticker: str) -> dict:
+    if OFFLINE:
+        raise NetworkError("Offline mode is on — no internet requests.")
     url = YAHOO_CHART.format(ticker=requests.utils.quote(ticker, safe="=-."))
     try:
-        resp = requests.get(url, params={"range": "1y", "interval": "1d"},
+        resp = requests.get(url, params={"range": "1y", "interval": "1d", "events": "split"},
                             headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=15)
     except requests.RequestException as exc:
         raise NetworkError(f"Couldn't reach Yahoo Finance ({exc.__class__.__name__}).") from exc
@@ -1432,31 +1769,37 @@ def _stock_yahoo_chart(ticker: str) -> dict:
         raise UnknownAsset(ticker) from exc
     meta_raw = result.get("meta") or {}
     ts = result.get("timestamp") or []
-    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    indicators = result.get("indicators") or {}
+    quote = (indicators.get("quote") or [{}])[0]
     closes = quote.get("close") or []
     vols = quote.get("volume") or []
+    adj_raw = ((indicators.get("adjclose") or [{}])[0] or {}).get("adjclose") or []
     rows = []
     for i, t in enumerate(ts):
         c = safe_float(closes[i]) if i < len(closes) else None
         if c is None:
             continue
+        a = safe_float(adj_raw[i]) if i < len(adj_raw) else None
         v = safe_float(vols[i]) if i < len(vols) else None
-        rows.append((pd.Timestamp(t, unit="s").normalize(), c, v))
+        rows.append((pd.Timestamp(t, unit="s").normalize(), a if a is not None else c, c, v))
     if not rows:
         raise UnknownAsset(ticker)
+    idx = pd.DatetimeIndex([r[0] for r in rows], name="date")
     df = pd.DataFrame(
-        {"close": [r[1] for r in rows], "volume": [r[2] if r[2] is not None else np.nan for r in rows]},
-        index=pd.DatetimeIndex([r[0] for r in rows], name="date"),
+        {"close": [r[1] for r in rows], "volume": [r[3] if r[3] is not None else np.nan for r in rows]},
+        index=idx,
     ).sort_index()
     df = df[~df.index.duplicated(keep="last")].dropna(subset=["close"])
-    price = safe_float(meta_raw.get("regularMarketPrice")) or float(df["close"].iloc[-1])
+    raw_df = pd.DataFrame({"close": [r[2] for r in rows]}, index=idx).sort_index()
+    raw_df = raw_df[~raw_df.index.duplicated(keep="last")].dropna(subset=["close"])
+    price = safe_float(meta_raw.get("regularMarketPrice")) or float(raw_df["close"].iloc[-1])
     # NOTE: for range=1y, Yahoo's chartPreviousClose is the close a YEAR ago, not
-    # yesterday's close — so take the previous day from the history itself.
-    if len(df) >= 2:
-        prev_close = float(df["close"].iloc[-2])
+    # yesterday's close — so take the previous day from the raw history itself.
+    if len(raw_df) >= 2:
+        prev_close = float(raw_df["close"].iloc[-2])
     else:
         prev_close = safe_float(meta_raw.get("previousClose")) or safe_float(meta_raw.get("chartPreviousClose"))
-    year = df["close"].tail(365)
+    year = raw_df["close"].tail(365)
     meta = {
         "name": meta_raw.get("longName") or meta_raw.get("shortName") or ticker,
         "symbol": (meta_raw.get("symbol") or ticker).upper(),
@@ -1476,6 +1819,8 @@ def _stock_yahoo_chart(ticker: str) -> dict:
 
 
 def _stock_stooq(ticker: str) -> dict:
+    if OFFLINE:
+        raise NetworkError("Offline mode is on — no internet requests.")
     if any(ch in ticker for ch in "^=$"):
         raise UnknownAsset(ticker)
     url = STOOQ_CSV.format(ticker=ticker.lower())
@@ -1783,8 +2128,41 @@ def fetch_quotes(specs: list[dict]) -> list[dict]:
     return results
 
 
+def _cached_live_tick(spec: dict) -> Optional[dict]:
+    """Build a live-ticker tick from whatever is saved in the cache (offline mode)."""
+    kind = spec.get("kind")
+    ident = spec.get("id") or ""
+    if kind == "crypto":
+        key = f"crypto_{ident.lower()}"
+    else:
+        key = f"stock_{_normalize_ticker(ident)}"
+    cached = _read_cache(key)
+    if cached is None:
+        return None
+    try:
+        if kind == "crypto":
+            asset = _build_crypto_asset(ident.lower(), cached["data"], _cache_ts(cached))
+        else:
+            asset = _build_stock_asset(cached["data"], _cache_ts(cached))
+    except Exception:
+        return None
+    return {
+        "price": asset.get("price"),
+        "change_pct": asset.get("change_pct"),
+        "day_high": asset.get("day_high"),
+        "day_low": asset.get("day_low"),
+        "stale": True,
+        "stale_at": asset.get("stale_at"),
+    }
+
+
 def fetch_live(spec: dict) -> dict:
     """One fresh price tick for the live ticker. Returns price, change_pct, day_high/low."""
+    if OFFLINE:
+        tick = _cached_live_tick(spec)
+        if tick is None or tick.get("price") is None:
+            raise NetworkError("Offline mode is on and there's no saved price for this asset yet.")
+        return tick
     if spec["kind"] == "crypto":
         data = _get_json(
             f"{CG_BASE}/simple/price",
@@ -1811,16 +2189,120 @@ def fetch_live(spec: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Persistence: watchlist, paper portfolio, recent lookups
 # ---------------------------------------------------------------------------
+def _backup_data_file() -> None:
+    try:
+        if DATA_FILE.exists():
+            shutil.copy2(DATA_FILE, DATA_FILE.with_name(DATA_FILE.name + ".bak"))
+    except OSError:
+        pass
+
+
+def _clean_spec_entry(entry: Any) -> Optional[dict]:
+    if not isinstance(entry, dict):
+        return None
+    kind = str(entry.get("kind") or "").strip().lower()
+    ident = entry.get("id")
+    if kind not in ("stock", "crypto") or not isinstance(ident, str) or not ident.strip():
+        return None
+    ident = ident.strip()
+    name = entry.get("name")
+    symbol = entry.get("symbol")
+    return {
+        "kind": kind,
+        "id": ident,
+        "name": str(name) if name else ident,
+        "symbol": str(symbol) if symbol else (ident.upper() if kind == "stock" else ""),
+    }
+
+
 def load_data() -> dict:
-    data = load_json(DATA_FILE, {})
-    if not isinstance(data, dict):
-        data = {}
-    if not isinstance(data.get("watchlist"), list):
-        data["watchlist"] = []
-    if not isinstance(data.get("portfolio"), dict):
-        data["portfolio"] = {}
-    if not isinstance(data.get("recent"), list):
-        data["recent"] = []
+    """Load data.json, migrating older shapes and skipping broken entries.
+
+    Before anything is dropped or reset, the original file is copied to
+    data.json.bak so nothing is ever silently lost.
+    """
+    raw = load_json(DATA_FILE, {})
+    needs_backup = False
+    if not isinstance(raw, dict):
+        needs_backup = True
+        raw = {}
+    data = dict(raw)
+
+    for field in ("watchlist", "recent"):
+        value = data.get(field)
+        if not isinstance(value, list):
+            if field in data:
+                needs_backup = True
+            data[field] = []
+            continue
+        cleaned: list[dict] = []
+        seen: set[str] = set()
+        for entry in value:
+            spec = _clean_spec_entry(entry)
+            if spec is None:
+                needs_backup = True
+                continue
+            key = spec_key(spec)
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(spec)
+        if len(cleaned) != len(value):
+            needs_backup = True
+        data[field] = cleaned
+
+    portfolio = data.get("portfolio")
+    if isinstance(portfolio, list):
+        # Very early versions stored the paper portfolio as a plain list.
+        needs_backup = True
+        migrated: dict[str, dict] = {}
+        for entry in portfolio:
+            spec = _clean_spec_entry(entry)
+            if spec is None or not isinstance(entry, dict):
+                continue
+            qty = safe_float(entry.get("qty"))
+            avg = safe_float(entry.get("avg_cost"))
+            if qty is None or avg is None or qty <= 0 or avg <= 0:
+                continue
+            migrated[spec_key(spec)] = {
+                "qty": qty,
+                "avg_cost": avg,
+                "name": spec["name"],
+                "symbol": spec["symbol"],
+            }
+        portfolio = migrated
+    elif isinstance(portfolio, dict):
+        cleaned_pf: dict[str, dict] = {}
+        for key, holding in portfolio.items():
+            if not isinstance(key, str) or ":" not in key or not isinstance(holding, dict):
+                needs_backup = True
+                continue
+            kind, _, ident = key.partition(":")
+            if kind not in ("stock", "crypto") or not ident.strip():
+                needs_backup = True
+                continue
+            qty = safe_float(holding.get("qty"))
+            avg = safe_float(holding.get("avg_cost"))
+            if qty is None or avg is None or qty <= 0 or avg <= 0:
+                needs_backup = True
+                continue
+            cleaned_pf[key] = {
+                "qty": qty,
+                "avg_cost": avg,
+                "name": holding.get("name") or ident,
+                "symbol": holding.get("symbol") or (ident.upper() if kind == "stock" else ""),
+            }
+        if len(cleaned_pf) != len(portfolio):
+            needs_backup = True
+        portfolio = cleaned_pf
+    else:
+        if "portfolio" in data:
+            needs_backup = True
+        portfolio = {}
+    data["portfolio"] = portfolio
+
+    if needs_backup:
+        _backup_data_file()
     return data
 
 
@@ -1864,13 +2346,31 @@ def toggle_watchlist(spec: dict) -> bool:
 # Analysis engine (NumPy + pandas + SciPy)
 # ---------------------------------------------------------------------------
 def period_return(closes: Optional[pd.Series], days: int) -> Optional[float]:
-    if closes is None or len(closes) < 2:
+    """Return over roughly the last `days` calendar days, or None if history is too short."""
+    if closes is None or days < 1 or len(closes) < 2:
         return None
-    if len(closes) <= days:
-        base = float(closes.iloc[0])
-    else:
-        base = float(closes.iloc[-days - 1])
     last = float(closes.iloc[-1])
+    idx = closes.index
+    if isinstance(idx, pd.DatetimeIndex):
+        cutoff = idx[-1] - pd.Timedelta(days=days)
+        if idx[0] > cutoff:
+            # History starts after the cutoff. A one-year window gets a few
+            # days of slack (weekends, holidays, the 1y fetch boundary); any
+            # other period means we simply don't have enough history yet.
+            if days < 360 or idx[0] > cutoff + pd.Timedelta(days=7):
+                return None
+            base = float(closes.iloc[0])
+        else:
+            right = int(idx.searchsorted(cutoff, side="left"))
+            candidates = [i for i in (right - 1, right) if 0 <= i < len(closes) - 1]
+            if not candidates:
+                candidates = [len(closes) - 2]
+            pos = min(candidates, key=lambda i: abs((idx[i] - cutoff).total_seconds()))
+            base = float(closes.iloc[pos])
+    else:
+        if len(closes) <= days:
+            return None
+        base = float(closes.iloc[-days - 1])
     if base <= 0:
         return None
     return last / base - 1.0
@@ -2864,14 +3364,19 @@ def resolve_spec(spec: dict) -> dict:
             "name": spec.get("name") or spec["id"],
             "symbol": spec.get("symbol") or "",
         }
-    q = spec.get("query") or spec.get("id") or ""
+    q = (spec.get("query") or spec.get("id") or "").strip()
     if kind == "crypto":
         cid, name, symbol = search_crypto(q)
         return {"kind": "crypto", "id": cid, "name": name, "symbol": symbol}
-    ticker = _normalize_ticker(q)
-    if not ticker:
-        raise UnknownAsset("No ticker given.")
-    return {"kind": "stock", "id": ticker, "name": spec.get("name") or ticker, "symbol": ticker}
+    if spec.get("id") and not re.search(r"\s", q):
+        # A ticker typed into the picker — fetch_stock will confirm it exists.
+        ticker = _normalize_ticker(spec["id"])
+        if not ticker:
+            raise UnknownAsset("No ticker given.")
+        return {"kind": "stock", "id": ticker, "name": spec.get("name") or ticker, "symbol": ticker}
+    # Company name (e.g. "Coca Cola") — ask Yahoo's search which ticker it is.
+    symbol, name = resolve_stock_query(q)
+    return {"kind": "stock", "id": symbol, "name": name or spec.get("name") or symbol, "symbol": symbol}
 
 
 @contextlib.contextmanager
@@ -3242,20 +3747,41 @@ def render_watchlist_table(entries: list[dict], console: Console) -> None:
         console.print(Text(f"  {failed} price(s) couldn't be fetched right now — try again in a moment.", style="yellow"))
 
 
+def _validate_stock_spec(spec: dict) -> dict:
+    """Lightweight quote check that a stock ticker really exists; fills in its name."""
+    ticker = _normalize_ticker(spec.get("id") or "")
+    if not ticker:
+        raise UnknownAsset("No ticker given.")
+    data, _stale = _cached_call(f"quote_{ticker}", lambda: _stock_yahoo_chart(ticker), ttl=120)
+    meta = data.get("meta") or {}
+    if safe_float(meta.get("price")) is None:
+        raise UnknownAsset(ticker)
+    return {
+        "kind": "stock",
+        "id": ticker,
+        "name": meta.get("name") or spec.get("name") or ticker,
+        "symbol": (meta.get("symbol") or ticker).upper(),
+    }
+
+
 def _watchlist_add(console: Console) -> None:
     spec = _pick_any_asset(console, "Add to watchlist — what kind of asset?")
     if spec is None:
         return
     try:
         resolved = resolve_spec(spec)
-    except (UnknownAsset, NetworkError) as exc:
+        if resolved["kind"] == "stock":
+            with spinner(console, "Checking that ticker…"):
+                resolved = _validate_stock_spec(resolved)
+    except UnknownAsset:
+        shown = spec.get("query") or spec.get("id") or "that"
+        console.print(Text(f"Couldn't find '{shown}' — check the spelling or ticker and try again.", style="bold red"))
+        pause()
+        return
+    except NetworkError as exc:
         console.print(Text(f"Couldn't add that: {exc}", style="bold red"))
         pause()
         return
-    if resolved["kind"] == "stock" and not resolved.get("name"):
-        resolved["name"] = resolved["id"]
-    if resolved["kind"] == "stock":
-        resolved["symbol"] = resolved["id"]
     now_in = toggle_watchlist(resolved)
     if now_in:
         console.print(Text(f"★ Added {resolved.get('name')} ({resolved.get('symbol')}) to your watchlist.", style="bold green"))
@@ -3343,9 +3869,11 @@ def flow_watchlist(console: Console) -> None:
             target = next((s for s in wl if spec_key(s) == choice), None)
             if target is not None:
                 try:
-                    flow_lookup(target, console)
+                    result = flow_lookup(target, console)
                 except _Quit:
                     raise
+                if result == "another":
+                    run_pick_and_report(target.get("kind", "stock"), console)
 
 
 # ---- Portfolio (paper holdings) ----------------------------------------------
@@ -3671,9 +4199,11 @@ def flow_portfolio(console: Console) -> None:
             target = next((s for s in specs if spec_key(s) == choice), None)
             if target is not None:
                 try:
-                    flow_lookup(target, console)
+                    result = flow_lookup(target, console)
                 except _Quit:
                     raise
+                if result == "another":
+                    run_pick_and_report(target.get("kind", "stock"), console)
 
 
 # ---- Live ticker -------------------------------------------------------------
@@ -3726,6 +4256,8 @@ def render_live_frame(
         row.append(" ")
         row.append(fmt_price(hi), style="dim")
         console.print(row)
+    if tick.get("stale"):
+        console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))
     if error:
         console.print(Text(f"  Connection hiccup — retrying… ({error})", style="yellow"))
     stamp = datetime.now().strftime("%H:%M:%S")
@@ -3745,6 +4277,18 @@ def render_live_frame(
 
 def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] = None, interval: float = 60.0) -> None:
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
+    if OFFLINE:
+        tick = _cached_live_tick(spec)
+        if tick is None or tick.get("price") is None:
+            console.print(
+                Panel(
+                    Text("Offline mode is on and there's no saved price for this asset yet. Look it up once online and it'll be saved for next time."),
+                    title="Live ticker", title_align="left", border_style="red", box=box.ROUNDED,
+                )
+            )
+            return
+        render_live_frame(spec, tick, 0.0, console, interactive=False, interval=interval)
+        return
     if not interactive:
         ticks = max_ticks or 1
         for i in range(ticks):
@@ -3763,14 +4307,24 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
         import msvcrt
     except ImportError:
         msvcrt = None
+    import select
     import threading
 
     def stop_pressed() -> bool:
-        if msvcrt is not None and msvcrt.kbhit():
-            ch = msvcrt.getwch()
-            if ch in ("\x00", "\xe0"):
-                msvcrt.getwch()
-            return True
+        if msvcrt is not None:
+            if msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    msvcrt.getwch()
+                return True
+            return False
+        try:
+            ready, _, _ = select.select([sys.stdin], [], [], 0)
+            if ready:
+                os.read(sys.stdin.fileno(), 1)
+                return True
+        except Exception:
+            return False
         return False
 
     out = sys.stdout
@@ -3793,43 +4347,44 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
             state["done"] = True
 
     try:
-        while True:
-            now = time.time()
-            if worker is None and now >= next_fetch:
-                state["done"] = False
-                worker = threading.Thread(target=do_fetch, daemon=True)
-                worker.start()
-            if worker is not None and state["done"]:
-                if state["tick"] is not None:
-                    last = state["tick"]
-                    last_err = None
+        with _cbreak_stdin():
+            while True:
+                now = time.time()
+                if worker is None and now >= next_fetch:
+                    state["done"] = False
+                    worker = threading.Thread(target=do_fetch, daemon=True)
+                    worker.start()
+                if worker is not None and state["done"]:
+                    if state["tick"] is not None:
+                        last = state["tick"]
+                        last_err = None
+                    else:
+                        last_err = state["err"]
+                    state["tick"] = None
+                    worker = None
+                    next_fetch = time.time() + max(0.2, interval)
+                if last is not None:
+                    render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
                 else:
-                    last_err = state["err"]
-                state["tick"] = None
-                worker = None
-                next_fetch = time.time() + max(0.2, interval)
-            if last is not None:
-                render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
-            else:
-                console.clear()
-                console.print()
-                console.print(Text(f"  {spec.get('name') or spec.get('id')}  ·  LIVE", style="bold"))
-                console.print()
-                console.print(
-                    Text(
-                        f"  Couldn't fetch a price yet: {last_err or 'contacting the data provider…'}",
-                        style="yellow",
+                    console.clear()
+                    console.print()
+                    console.print(Text(f"  {spec.get('name') or spec.get('id')}  ·  LIVE", style="bold"))
+                    console.print()
+                    console.print(
+                        Text(
+                            f"  Couldn't fetch a price yet: {last_err or 'contacting the data provider…'}",
+                            style="yellow",
+                        )
                     )
-                )
-                console.print(Text(f"  Retrying {_interval_label(interval)}… press any key to stop.", style="dim"))
-            while time.time() < next_fetch:
-                if stop_pressed():
-                    return
-                time.sleep(0.05)
-            while worker is not None and not state["done"]:
-                if stop_pressed():
-                    return
-                time.sleep(0.05)
+                    console.print(Text(f"  Retrying {_interval_label(interval)}… press any key to stop.", style="dim"))
+                while time.time() < next_fetch:
+                    if stop_pressed():
+                        return
+                    time.sleep(0.05)
+                while worker is not None and not state["done"]:
+                    if stop_pressed():
+                        return
+                    time.sleep(0.05)
     finally:
         out.write("\x1b[?25h\x1b[?1049l")
         out.flush()
@@ -3964,13 +4519,14 @@ def flow_about(console: Console) -> None:
     lines.append(f"{APP_NAME} {VERSION}", style="bold")
     lines.append("\nA friendly terminal app for looking up any stock or cryptocurrency.\n\n")
     lines.append("Data sources (no API keys needed)\n", style="bold")
-    lines.append("  • Crypto: CoinGecko public API + alternative.me Fear & Greed index\n")
+    lines.append("  • Crypto: CoinGecko public API, alternative.me Fear & Greed index, Google News headlines\n")
     lines.append("  • Stocks: Yahoo Finance (via yfinance, with Yahoo chart API and Stooq fallbacks)\n")
     lines.append("  • Market indexes: Yahoo Finance\n\n")
     lines.append("Good to know\n", style="bold")
     lines.append("  • Prices can be delayed by a few minutes (crypto) or up to 15–20 minutes (stocks).\n")
     lines.append("  • Everything is plain-English explanation and arithmetic on past prices — no predictions.\n")
     lines.append("  • Lookups are cached for 10 minutes so repeat views are instant; --offline uses only saved data.\n")
+    lines.append("  • Old cache files are cleared after 30 days of not being used.\n")
     lines.append("  • Your watchlist, paper portfolio and recent lookups live in data.json next to the script.\n")
     lines.append("  • Saved reports go to the reports\\ folder.\n\n")
     lines.append(DISCLAIMER + "\n", style="bold yellow")
@@ -4038,24 +4594,20 @@ def make_picker_items(kind: str, recent: Optional[list] = None, watchlist: Optio
     return items
 
 
-def pick_asset(kind: str, title: Optional[str] = None) -> Optional[dict]:
-    data = load_data()
-    items = make_picker_items(kind, data.get("recent") or [], data.get("watchlist") or [])
-    if not title:
-        title = "Select crypto to look up:" if kind == "crypto" else "Select stock to look up:"
-
-    def factory(text: str) -> Optional[MenuItem]:
-        t = (text or "").strip()
-        if not t:
-            return None
-        if kind == "crypto":
-            return MenuItem(
-                f'Look up "{t}"',
-                "Search CoinGecko for this coin",
-                {"kind": "crypto", "id": None, "query": t, "name": t, "symbol": ""},
-                section="Top Results",
-                custom=True,
-            )
+def make_custom_item(kind: str, text: str) -> Optional[MenuItem]:
+    """The 'Look up "<text>"' row shown when a picker filter matches nothing."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if kind == "crypto":
+        return MenuItem(
+            f'Look up "{t}"',
+            "Search CoinGecko for this coin",
+            {"kind": "crypto", "id": None, "query": t, "name": t, "symbol": ""},
+            section="Top Results",
+            custom=True,
+        )
+    if re.fullmatch(r"[A-Za-z0-9^][A-Za-z0-9.\-^=]{0,14}", t):
         tick = _normalize_ticker(t)
         if not tick:
             return None
@@ -4066,6 +4618,23 @@ def pick_asset(kind: str, title: Optional[str] = None) -> Optional[dict]:
             section="Top Results",
             custom=True,
         )
+    return MenuItem(
+        f'Look up "{t}"',
+        "Search Yahoo Finance for this company",
+        {"kind": "stock", "id": None, "query": t, "name": t, "symbol": ""},
+        section="Top Results",
+        custom=True,
+    )
+
+
+def pick_asset(kind: str, title: Optional[str] = None) -> Optional[dict]:
+    data = load_data()
+    items = make_picker_items(kind, data.get("recent") or [], data.get("watchlist") or [])
+    if not title:
+        title = "Select crypto to look up:" if kind == "crypto" else "Select stock to look up:"
+
+    def factory(text: str) -> Optional[MenuItem]:
+        return make_custom_item(kind, text)
 
     return Menu(
         title,
@@ -4087,14 +4656,13 @@ def pick_kind(title: str = "What kind of asset?") -> Optional[str]:
 
 
 def _pick_any_asset(console: Console, title: str = "Pick an asset") -> Optional[dict]:
-    while True:
-        kind = pick_kind(title)
-        if kind is None:
-            return None
-        spec = pick_asset(kind)
-        if spec is None:
-            continue
-        return spec
+    kind = pick_kind(title)
+    if kind is None:
+        return None
+    spec = pick_asset(kind)
+    if spec is None:
+        return None
+    return spec
 
 
 def _error_menu(title: str, message: str, retry: bool = True) -> str:
@@ -4382,16 +4950,24 @@ def interactive_main(console: Console) -> int:
 # ---------------------------------------------------------------------------
 # Direct mode & CLI
 # ---------------------------------------------------------------------------
+def _name_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
 def resolve_direct(text: str) -> dict:
     """Turn a typed word like 'AAPL', 'bitcoin' or 'apple' into a spec."""
     q = (text or "").strip()
     if not q:
         raise UnknownAsset("Nothing to look up.")
     ql = q.lower()
+    t = _normalize_ticker(q)
+    # An all-caps stock ticker wins over a crypto coin with the same letters:
+    # DASH is DoorDash, while "dash" or "Dash" is the Dash coin.
+    if q == q.upper() and t in STOCK_BY_ID:
+        return catalog_spec("stock", STOCK_BY_ID[t])
     for c in CRYPTO_CATALOG:
         if ql in (c["id"].lower(), c["name"].lower(), c["symbol"].lower()):
             return catalog_spec("crypto", c)
-    t = _normalize_ticker(q)
     if t in STOCK_BY_ID:
         return catalog_spec("stock", STOCK_BY_ID[t])
     if len(ql) >= 3:
@@ -4401,28 +4977,48 @@ def resolve_direct(text: str) -> dict:
         for s in STOCK_CATALOG:
             if s["name"].lower().startswith(ql):
                 return catalog_spec("stock", s)
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9.\-]{0,9}", q) and (q.upper() == q or len(q) <= 5):
+        qkey = _name_key(q)
+        if len(qkey) >= 3:
+            for c in CRYPTO_CATALOG:
+                if _name_key(c["name"]).startswith(qkey):
+                    return catalog_spec("crypto", c)
+            for s in STOCK_CATALOG:
+                if _name_key(s["name"]).startswith(qkey):
+                    return catalog_spec("stock", s)
+    if re.fullmatch(r"[A-Za-z0-9^][A-Za-z0-9.\-^=]{0,14}", q) and (q.upper() == q or len(q) <= 5):
         return {"kind": "stock", "id": t, "name": t, "symbol": t}
+    if " " in q and re.fullmatch(r"[A-Za-z][A-Za-z0-9.\-&' ]{0,40}", q):
+        # Looks like a company name ("Coca Cola") — Yahoo search resolves it.
+        return {"kind": "stock", "id": None, "query": q, "name": q, "symbol": ""}
     return {"kind": "crypto", "id": None, "query": q, "name": q, "symbol": ""}
 
 
 def _load_direct(text: str, console: Console) -> dict:
     spec = resolve_direct(text)
-    if spec["kind"] == "crypto" and not spec.get("id"):
-        spec = resolve_spec(spec)
     try:
+        if not spec.get("id"):
+            spec = resolve_spec(spec)
         with spinner(console, "Fetching live data…"):
             return load_asset(spec)
     except UnknownAsset:
+        # A word can be a coin on one provider and a ticker/company on the other.
+        alt: Optional[dict] = None
         if spec["kind"] == "stock":
             try:
                 cid, name, symbol = search_crypto(text)
-                spec2 = {"kind": "crypto", "id": cid, "name": name, "symbol": symbol}
-                with spinner(console, "Fetching live data…"):
-                    return load_asset(spec2)
+                alt = {"kind": "crypto", "id": cid, "name": name, "symbol": symbol}
             except (UnknownAsset, NetworkError):
-                pass
-        raise
+                alt = None
+        else:
+            try:
+                symbol, name = resolve_stock_query(text)
+                alt = {"kind": "stock", "id": symbol, "name": name, "symbol": symbol}
+            except (UnknownAsset, NetworkError):
+                alt = None
+        if alt is None:
+            raise
+        with spinner(console, "Fetching live data…"):
+            return load_asset(alt)
 
 
 def flow_direct(text: str, console: Console) -> int:
@@ -4491,6 +5087,103 @@ def flow_compare_direct(a_text: str, b_text: str, console: Console) -> int:
     return 0
 
 
+def _asset_json(asset: dict, m: dict) -> dict:
+    returns = m.get("returns") or {}
+    bench_returns = m.get("bench_returns") or {}
+    return {
+        "name": asset.get("name") or asset.get("symbol") or "",
+        "symbol": asset.get("symbol") or "",
+        "kind": asset.get("kind") or "stock",
+        "id": asset.get("id") or "",
+        "price": safe_float(asset.get("price")),
+        "change_pct": safe_float(asset.get("change_pct")),
+        "currency": asset.get("currency") or "USD",
+        "exchange": asset.get("exchange") or "",
+        "source": asset.get("source") or "",
+        "fetched_at": asset.get("fetched_at") or "",
+        "stale": bool(asset.get("stale")),
+        "stale_at": asset.get("stale_at"),
+        "returns": {
+            "7d": returns.get(7),
+            "30d": returns.get(30),
+            "90d": returns.get(90),
+            "1y": returns.get(365),
+        },
+        "benchmark": {
+            "name": benchmark_name(asset.get("kind", "stock")),
+            "returns": {
+                "7d": bench_returns.get(7),
+                "30d": bench_returns.get(30),
+                "90d": bench_returns.get(90),
+                "1y": bench_returns.get(365),
+            },
+        },
+        "volatility": m.get("vol_ann"),
+        "volatility_label": m.get("vol_bucket"),
+        "max_drawdown": m.get("max_dd"),
+        "rsi": m.get("rsi"),
+        "rsi_label": m.get("rsi_label"),
+        "summary": m.get("summary") or "",
+        "news": [
+            {"title": n.get("title"), "publisher": n.get("publisher"), "date": n.get("date"), "url": n.get("url")}
+            for n in (asset.get("news") or [])[:5]
+        ],
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def _run_json(args: Any) -> int:
+    """Machine-readable output for scripts: one JSON document on stdout."""
+    sink = make_console(file=io.StringIO(), force_terminal=False)
+    try:
+        if args.overview:
+            data, stale_at = fetch_overview()
+            if stale_at is not None:
+                data = {**data, "stale": True, "stale_at": stale_at.strftime("%Y-%m-%d %H:%M")}
+            payload = dict(data)
+            payload.setdefault("stale", False)
+            payload["disclaimer"] = DISCLAIMER
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.compare:
+            a1 = _load_direct(args.compare[0], sink)
+            a2 = _load_direct(args.compare[1], sink)
+            res = compare_assets(a1, a2)
+            payload = {
+                "a": _asset_json(a1, analyze(a1, None)),
+                "b": _asset_json(a2, analyze(a2, None)),
+                "comparison": {
+                    "returns": {
+                        label: {"a": pair[0], "b": pair[1]}
+                        for label, pair in res["returns"].items()
+                    },
+                    "volatility": {"a": res.get("vol_a"), "b": res.get("vol_b")},
+                    "max_drawdown": {"a": res.get("dd_a"), "b": res.get("dd_b")},
+                    "correlation": res.get("corr"),
+                    "verdict": res.get("verdict") or "",
+                },
+                "disclaimer": DISCLAIMER,
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        if args.asset:
+            asset = _load_direct(args.asset, sink)
+            bench = benchmark_for(asset)
+            m = analyze(asset, bench)
+            print(json.dumps(_asset_json(asset, m), ensure_ascii=False, indent=2))
+            return 0
+    except UnknownAsset as exc:
+        sys.stderr.write(f"Error: couldn't find that asset ({exc}).\n")
+        return 1
+    except NetworkError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+    except _Quit:
+        return 0
+    sys.stderr.write("Error: --json needs an asset, --compare A B, or --overview.\n")
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
@@ -4504,6 +5197,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  StockCrypto --overview       market overview\n"
             "  StockCrypto --live ethereum  live ticker (refreshes every 60s by default)\n"
             "  StockCrypto --live AAPL --interval 30   refresh every 30 seconds\n"
+            "  StockCrypto --json AAPL      report as JSON for scripts\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -4517,6 +5211,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=60.0, metavar="SECONDS",
         help="live ticker refresh interval in seconds (default 60)",
     )
+    parser.add_argument("--json", action="store_true", help="print JSON instead of the terminal report (with an asset, --compare or --overview)")
     parser.add_argument("--no-color", action="store_true", help="turn off colours")
     return parser
 
@@ -4533,6 +5228,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     OFFLINE = bool(args.offline)
     if args.no_color:
         os.environ["NO_COLOR"] = "1"
+    if args.json:
+        return _run_json(args)
     console = make_console()
     try:
         if args.overview:
