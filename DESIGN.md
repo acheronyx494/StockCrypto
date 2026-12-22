@@ -41,8 +41,9 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Files & install
 
-- `StockCrypto.py` — compatibility entry point that preserves direct script execution and re-exports the public API during the migration.
-- `stockcrypto/` — internal package, split incrementally by responsibility; package modules must not depend on terminal rendering unless they own presentation.
+- `StockCrypto.py` — thin compatibility launcher; imported legacy callers are aliased to the application module to preserve mutable globals.
+- `stockcrypto/app.py` — application orchestration and the remaining interactive feature flows.
+- `stockcrypto/` — internal package, split by responsibility; package modules must not depend on terminal rendering unless they own presentation.
 - `StockCrypto.cmd` / `StockCrypto.sh` — launchers (prefer `.venv`, then `python` / `py -3` / `python3`).
 - `install.ps1` / `install.sh` — create `.venv`, install dependencies, add `StockCrypto` to PATH.
 - `reports/` — saved `.txt`, `.html`, `-history.csv`.
