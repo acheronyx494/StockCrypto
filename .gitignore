@@ -1,0 +1,17 @@
+# Runtime / generated
+__pycache__/
+*.py[cod]
+cache/
+reports/
+data.json
+
+# Build / packaging
+dist/
+build/
+*.zip
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
