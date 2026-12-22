@@ -215,12 +215,12 @@ sys.modules["plotext"] = _fake_plotext
 try:
     _chart = sc.plot_chart(
         [10, 12, 9, 9, 11], title="TEST",
-        time_labels=("24h ago", "12h ago", "Now"), current_price=11.5,
+        time_labels=("24h ago", "12h ago", "Now"), x_values=[100.0, 200.0, 500.0], current_price=11.5,
     )
     check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [0, 1, 2, 3, 4] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
     check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
     check("chart keeps braille line and current-price marker", _plot_calls[0][2].get("marker") == "braille" and _scatter_calls == [([4], [11.5], {"color": "yellow", "marker": "●"})], _scatter_calls)
-    check("chart has relative time-axis labels", _x_ticks == [([0, 2.0, 4], ["24h ago", "12h ago", "Now"])], _x_ticks)
+    check("chart has timestamp-aligned time-axis labels", _x_ticks == [([100.0, 300.0, 500.0], ["24h ago", "12h ago", "Now"])], _x_ticks)
     check("chart uses padded local price range", len(_y_limits) == 1 and _y_limits[0][0] < 9 and _y_limits[0][1] > 12, _y_limits)
     check("chart output generated", _chart == "fake-chart")
 finally:
@@ -342,16 +342,16 @@ check("resolve brk.b", sc.resolve_direct("brk.b")["id"] == "BRK-B", sc.resolve_d
 
 print("== live ticker non-interactive ==")
 _orig_fetch_live = sc.fetch_live
-_orig_fetch_live_history = sc.fetch_live_history
+_orig_fetch_live_history_points = sc.fetch_live_history_points
 sc.fetch_live = lambda spec: {"price": 123.45, "change_pct": 0.0234, "day_high": 125.0, "day_low": 119.0}
-sc.fetch_live_history = lambda spec: [120.0, 121.0, 122.0]
+sc.fetch_live_history_points = lambda spec: [(1000.0, 120.0), (2000.0, 121.0), (3000.0, 122.0)]
 buf6 = io.StringIO()
 con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 try:
     sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
 finally:
     sc.fetch_live = _orig_fetch_live
-    sc.fetch_live_history = _orig_fetch_live_history
+    sc.fetch_live_history_points = _orig_fetch_live_history_points
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
