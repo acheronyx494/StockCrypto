@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockcrypto-terminal"
+version = "1.3.0"
+description = "Terminal-only stock and cryptocurrency market research with paper tracking"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [{ name = "StockCrypto contributors" }]
+dependencies = [
+    "numpy==2.5.5",
+    "pandas==3.1.2",
+    "scipy==1.18.1",
+    "rich==15.0.0",
+    "plotext==5.3.2",
+    "yfinance==1.9.0",
+    "requests==2.34.2",
+]
+
+[project.scripts]
+StockCrypto = "stockcrypto.cli:main"
+
+[tool.setuptools]
+py-modules = ["StockCrypto"]
+
+[tool.setuptools.packages.find]
+include = ["stockcrypto*"]
