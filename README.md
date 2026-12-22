@@ -77,6 +77,19 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Works on Windows, macOS and Linux** — same single script, with a launcher for
   each platform.
 
+## Project layout
+
+The application is organized as a Python package. `StockCrypto.py` remains as a compatibility entry point for existing scripts and launchers.
+
+- `stockcrypto/config.py` — shared configuration and constants.
+- `stockcrypto/errors.py` — provider and domain exceptions.
+- `stockcrypto/providers/http.py` — retrying, size-limited HTTP JSON client.
+- `stockcrypto/analysis.py` — reusable time-series and risk calculations.
+- `stockcrypto/storage.py` — atomic JSON persistence helpers.
+- `stockcrypto/models.py` — typed shapes for normalized application data.
+- `stockcrypto/cli.py` and `stockcrypto/__main__.py` — package command entry points.
+- `tests/` — offline regression and package-level tests.
+
 ## Requirements
 
 - Python 3.12+ (developed and tested on Python 3.15.3, Windows; the pinned NumPy/SciPy wheels need 3.12 or newer)
@@ -146,6 +159,8 @@ pip install -r requirements.txt
 pip install -r requirements.txt
 python StockCrypto.py
 ```
+
+The package can also be installed with `python -m pip install .`, then run with `StockCrypto` or `python -m stockcrypto`.
 
 ## Usage
 
