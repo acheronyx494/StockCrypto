@@ -3921,6 +3921,11 @@ def render_live_frame(
         row.append(fmt_price(hi), style="dim")
         console.print(row)
     points = (history_points or [])[-2000:]
+    if spec.get("kind") == "crypto" and points:
+        # Keep the crypto axis genuinely rolling over 24 hours even after
+        # many minute-by-minute quote refreshes.
+        cutoff = time.time() - 24 * 60 * 60
+        points = [(stamp, value) for stamp, value in points if stamp >= cutoff]
     chart_values = [value for _, value in points] if points else (history or [])[-120:]
     if len(chart_values) >= 2:
         is_crypto = spec.get("kind") == "crypto"
