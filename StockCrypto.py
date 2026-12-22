@@ -3353,32 +3353,70 @@ def _fundamental_rows(asset: dict, m: dict) -> list[tuple[str, str]]:
     return rows
 
 
+def _clear_terminal_buffer(console: Console) -> None:
+    """Clear the current terminal buffer, including old CMD scrollback."""
+    f = console.file
+    if f is None or not hasattr(f, "isatty") or not f.isatty():
+        return
+
+    # Windows CMD does not consistently implement CSI 3 J. Use the Win32
+    # console API there so old commands are actually erased from the buffer.
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class COORD(ctypes.Structure):
+                _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+            class SMALL_RECT(ctypes.Structure):
+                _fields_ = [
+                    ("Left", wintypes.SHORT), ("Top", wintypes.SHORT),
+                    ("Right", wintypes.SHORT), ("Bottom", wintypes.SHORT),
+                ]
+
+            class CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", COORD),
+                    ("dwCursorPosition", COORD),
+                    ("wAttributes", wintypes.WORD),
+                    ("srWindow", SMALL_RECT),
+                    ("dwMaximumWindowSize", COORD),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            info = CONSOLE_SCREEN_BUFFER_INFO()
+            if handle in (0, -1) or not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+                return
+
+            cells = int(info.dwSize.X) * int(info.dwSize.Y)
+            written = wintypes.DWORD()
+            origin = COORD(0, 0)
+            kernel32.FillConsoleOutputCharacterW(handle, " ", cells, origin, ctypes.byref(written))
+            kernel32.FillConsoleOutputAttribute(handle, info.wAttributes, cells, origin, ctypes.byref(written))
+            kernel32.SetConsoleCursorPosition(handle, origin)
+            return
+        except Exception:
+            # Fall back to ANSI for Windows Terminal and other VT-compatible hosts.
+            pass
+
+    f.write("\x1b[3J\x1b[2J\x1b[H")
+    f.flush()
+
+
 def _clear_startup_screen(console: Console) -> None:
     """Hide previous shell output once, then keep the normal scrollable terminal."""
     try:
-        f = console.file
-        if f is None or not hasattr(f, "isatty") or not f.isatty():
-            return
-        # Clear scrollback and the visible screen without entering an alternate
-        # screen buffer. The menu and reports remain in the user's same terminal.
-        f.write("\x1b[3J\x1b[2J\x1b[H")
-        f.flush()
+        _clear_terminal_buffer(console)
     except Exception:
         pass
 
 
 def _clear_screen(console: Console) -> None:
-    """Clear the visible terminal so a new report starts on a clean screen.
-
-    No-op for consoles that aren't attached to a real terminal (tests,
-    plain-text export).
-    """
+    """Clear the terminal before a new report, preserving the normal screen buffer."""
     try:
-        f = console.file
-        if f is None or not hasattr(f, "isatty") or not f.isatty():
-            return
-        f.write("\x1b[3J\x1b[2J\x1b[H")
-        f.flush()
+        _clear_terminal_buffer(console)
     except Exception:
         pass
 
