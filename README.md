@@ -61,9 +61,9 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Currency conversion** — non-USD stocks show a rough `≈ $… USD` line (and
   `price_usd` in JSON) using a cached daily Yahoo Finance FX rate; pence (GBp)
   is handled as 1/100 of GBP.
-- **Live ticker** — a clearly highlighted price (green up, red down) that refreshes
-  every minute in the terminal (press any key to stop; use `--interval SECONDS` to
-  change the pace).
+- **Live ticker** — a clearly highlighted price (green up, red down), a recent
+  price chart (intraday for stocks, 24 hours for crypto), and live updates every
+  minute (press any key to stop; use `--interval SECONDS` to change the pace).
 - **Glossary** — 15 investing terms explained in plain English with examples.
 - **Exports** — save the current report as `.txt`, a self-contained `.html` page
   (with inline SVG chart) or a 1-year `.csv` history, into the `reports\` folder.
@@ -209,7 +209,7 @@ StockCrypto --help
 - Type to filter in pickers; the first row becomes `Look up "…"` when nothing matches
 - `More...` on the main menu expands inline to show Price alerts, Live ticker,
   Glossary, and About
-- Interactive startup clears previous shell output once, then keeps the menu and reports in the same normal, scrollable terminal; no alternate screen or extra window is opened
+- Interactive sessions use the terminal's alternate screen so menus and reports do not push old shell output down; your previous shell view is restored when StockCrypto exits
 - After a report: look up another, compare, live ticker, toggle watchlist, add to
   portfolio, set a price alert, save TXT / HTML / CSV, or quit
 - `a` adds and `d` removes inside the Watchlist and Portfolio menus; both menus
@@ -307,8 +307,8 @@ sparkline, YTD, short-history handling), report/compare/overview/digest
 rendering, portfolio math and value history, price alert evaluation and CLI,
 parallel quote fetching, retry/backoff, currency conversion, CSV import/export,
 HTML export, direct-name and ticker resolution, offline guards, cache pruning,
-crypto news parsing, `data.json` migration, `--json` output and the live ticker
-frame — all without touching the network. Your `data.json` is backed up and
+crypto news parsing, `data.json` migration, `--json` output, live ticker history
+parsing and chart rendering — all without touching the network. Your `data.json` is backed up and
 restored by the tests, and any feature tests use temporary files.
 
 ## Disclaimer
