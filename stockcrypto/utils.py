@@ -47,9 +47,6 @@ def slugify(text: str) -> str:
     return text.strip("-") or "asset"
 
 
-from stockcrypto.storage import load_json as _load_json_file, save_json as _save_json_file
-
-
 def fmt_money(x: Optional[float], decimals: int = 2) -> str:
     if x is None:
         return "n/a"
