@@ -122,6 +122,7 @@ def make_text_console() -> Console:
 # ---------------------------------------------------------------------------
 # Small utilities
 # ---------------------------------------------------------------------------
+from stockcrypto.storage import load_json as _load_json_file, save_json as _save_json_file
 from stockcrypto.utils import (
     _ANSI_RE, arrow_for, change_style, change_text, clamp, fmt_big,
     fmt_money, fmt_num, fmt_pct, fmt_price, fmt_pts, fmt_qty, fmt_supply,
