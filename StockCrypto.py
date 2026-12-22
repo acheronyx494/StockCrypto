@@ -886,7 +886,10 @@ def pause(message: str = "Press Enter to continue…") -> None:
 # ---------------------------------------------------------------------------
 # Catalog of assets (ids/tickers verified live against CoinGecko & Yahoo)
 # ---------------------------------------------------------------------------
-from stockcrypto.catalog import CRYPTO_BY_ID, CRYPTO_BY_SYMBOL, STOCK_BY_ID, EXCHANGE_NAMES, INDEXES
+from stockcrypto.catalog import (
+    CRYPTO_CATALOG, STOCK_CATALOG, CRYPTO_BY_ID, CRYPTO_BY_SYMBOL,
+    STOCK_BY_ID, EXCHANGE_NAMES, INDEXES,
+)
 
 
 # ---------------------------------------------------------------------------
