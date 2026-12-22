@@ -20,6 +20,7 @@ import argparse
 import contextlib
 import csv
 import io
+import importlib.metadata as importlib_metadata
 import json
 import math
 import os
@@ -52,9 +53,9 @@ try:
     from rich.text import Text
 except ImportError as _exc:  # pragma: no cover
     sys.stderr.write(
-        f"\nStockCrypto needs a package that isn't installed: {_exc.name}\n"
-        "Install everything with:\n"
-        "  pip install numpy pandas scipy rich plotext==5.3.2 yfinance requests\n\n"
+        "\nStockCrypto needs an update. Run the installer again:\n"
+        "  Windows: install.ps1\n"
+        "  macOS/Linux: ./install.sh\n\n"
     )
     raise SystemExit(1)
 
@@ -6550,6 +6551,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def dependency_versions_match() -> bool:
+    """Return whether installed packages match the versions in requirements.txt."""
+    requirements = BASE_DIR / "requirements.txt"
+    if not requirements.is_file():
+        return True
+
+    for raw_line in requirements.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "==" not in line:
+            continue
+        package, expected = (part.strip() for part in line.split("==", 1))
+        package = re.split(r"[<>=!~;\[]", package, maxsplit=1)[0].strip()
+        if not package or not expected:
+            continue
+        try:
+            installed = importlib_metadata.version(package)
+        except importlib_metadata.PackageNotFoundError:
+            return False
+        if installed != expected:
+            return False
+    return True
+
+
 def _main_impl(argv: Optional[list[str]] = None) -> int:
     global OFFLINE
     _configure_stdio()
@@ -6559,6 +6583,13 @@ def _main_impl(argv: Optional[list[str]] = None) -> int:
     if args.version:
         print(f"{APP_NAME} {VERSION}")
         return 0
+    if not dependency_versions_match():
+        sys.stderr.write(
+            "\nStockCrypto needs an update. Run the installer again:\n"
+            "  Windows: install.ps1\n"
+            "  macOS/Linux: ./install.sh\n\n"
+        )
+        return 1
     OFFLINE = bool(args.offline)
     if args.no_color:
         os.environ["NO_COLOR"] = "1"
