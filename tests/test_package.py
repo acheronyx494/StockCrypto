@@ -1,6 +1,8 @@
 """Focused tests for package-level persistence primitives."""
 
 import json
+import StockCrypto
+import stockcrypto.app
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,6 +13,14 @@ from stockcrypto.errors import NetworkError, UnknownAsset
 from stockcrypto.models import AssetSpec, PortfolioHolding
 from stockcrypto.providers.http import get_json
 from stockcrypto.storage import load_json, save_json
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_legacy_import_is_the_application_module(self):
+        self.assertIs(StockCrypto, stockcrypto.app)
+
+    def test_application_version(self):
+        self.assertEqual(StockCrypto.VERSION, "1.3.0")
 
 
 class StorageTests(unittest.TestCase):
