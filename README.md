@@ -58,6 +58,7 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 ## Requirements
 
 - Python 3.10+ (developed and tested on Python 3.15.3, Windows)
+- A terminal with ANSI colour support (Windows Terminal, Terminal.app, GNOME Terminal, etc.) — `--no-color` works too
 - Internet connection for live data
 - Packages in [`requirements.txt`](requirements.txt)
 
