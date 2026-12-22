@@ -259,101 +259,431 @@ from stockcrypto.providers.normalize import (
 )
 
 
-def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = None) -> dict:
-    coin = data.get("coin") or {}
-    chart = data.get("chart") or {}
-    md = coin.get("market_data") or {}
+def fetch_crypto(cid: str, force: bool = False) -> dict:
+    cid = (cid or "").strip().lower()
+    if not cid:
+        raise UnknownAsset("No coin given.")
+    key = f"crypto_{cid}"
+    cached = _read_cache(key)
+    if OFFLINE:
+        if cached is not None:
+            return _build_crypto_asset(cid, cached["data"], _cache_ts(cached))
+        raise NetworkError("Offline mode is on and this coin isn't saved yet.")
+    if not force and cached is not None and _cache_age(cached) < CACHE_TTL:
+        return _build_crypto_asset(cid, cached["data"], None)
+    try:
+        coin = _get_json(
+            f"{CG_BASE}/coins/{cid}",
+            {
+                "localization": "false", "tickers": "false", "community_data": "false",
+                "developer_data": "false", "sparkline": "false",
+            },
+        )
+        chart = _get_json(
+            f"{CG_BASE}/coins/{cid}/market_chart",
+            {"vs_currency": "usd", "days": "365", "interval": "daily"},
+        )
+        coin_name = coin.get("name") or cid.title()
+        coin_symbol = (coin.get("symbol") or cid).upper()
+        data = {"coin": coin, "chart": chart, "news": _crypto_news(coin_name, coin_symbol)}
+        _write_cache(key, data)
+        return _build_crypto_asset(cid, data, None)
+    except UnknownAsset:
+        raise
+    except NetworkError:
+        if cached is not None:
+            return _build_crypto_asset(cid, cached["data"], _cache_ts(cached))
+        raise
 
-    def cur(field: str) -> Optional[float]:
-        val = md.get(field)
-        if isinstance(val, dict):
-            return safe_float(val.get("usd"))
-        return safe_float(val)
 
-    price = cur("current_price")
-    chg_raw = safe_float(md.get("price_change_percentage_24h"))
-    chg = chg_raw / 100.0 if chg_raw is not None else None
+def _fetch_rss_news(query: str, limit: int = 5) -> list[dict]:
+    """Grab headlines from Google News RSS (no API key). Returns [] on any failure."""
+    if OFFLINE:
+        return []
+    try:
+        resp = requests.get(
+            GOOGLE_NEWS_RSS,
+            params={"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"},
+            headers={"User-Agent": USER_AGENT},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.content)
+    except Exception:
+        return []
+    out: list[dict] = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        if not title:
+            continue
+        source_el = item.find("source")
+        publisher = (source_el.text or "").strip() if source_el is not None else ""
+        if publisher and title.endswith(" - " + publisher):
+            title = title[: -(len(publisher) + 3)].strip()
+        pub = (item.findtext("pubDate") or "").strip()
+        date_iso = pub
+        try:
+            date_iso = parsedate_to_datetime(pub).astimezone(timezone.utc).isoformat()
+        except Exception:
+            pass
+        out.append({
+            "title": title,
+            "publisher": publisher,
+            "date": date_iso,
+            "url": (item.findtext("link") or "").strip(),
+        })
+        if len(out) >= limit:
+            break
+    return out
 
-    prices = chart.get("prices") or []
-    vols = chart.get("total_volumes") or []
-    if prices:
-        idx = pd.to_datetime([p[0] for p in prices], unit="ms").normalize()
-        closes = pd.to_numeric(pd.Series([safe_float(p[1]) for p in prices], dtype="float64"), errors="coerce")
-        df = pd.DataFrame({"close": closes.values}, index=pd.DatetimeIndex(idx, name="date"))
-        if len(vols) == len(prices):
-            v = pd.to_numeric(pd.Series([safe_float(x[1]) for x in vols], dtype="float64"), errors="coerce")
-            df["volume"] = v.values
+
+_CRYPTO_NEWS_JUNK = re.compile(
+    r"price today|live price|price & chart|price prediction|price charts|price range|"
+    r"crypto prediction|to usd live|price, news|forecast|price target|how to buy",
+    re.I,
+)
+
+
+def _crypto_news(name: str, symbol: str = "") -> list[dict]:
+    """Recent headlines for a coin, filtered to skip auto-generated price pages."""
+    queries = [f'"{name}" crypto', f"{name} {symbol} crypto".strip(), f"{name} {symbol}".strip()]
+    seen: set[str] = set()
+    for query in queries:
+        items = _fetch_rss_news(query, limit=10)
+        good = [it for it in items if not _CRYPTO_NEWS_JUNK.search(it["title"])]
+        if good:
+            out: list[dict] = []
+            for it in good:
+                if it["title"] in seen:
+                    continue
+                seen.add(it["title"])
+                out.append(it)
+                if len(out) >= 5:
+                    break
+            if out:
+                return out
+    return []
+
+
+def search_crypto(text: str) -> tuple[str, str, str]:
+    """Resolve a typed name/symbol to a CoinGecko id. Returns (id, name, symbol)."""
+    q = (text or "").strip()
+    if not q:
+        raise UnknownAsset("Nothing to search for.")
+    ql = q.lower()
+    for c in CRYPTO_CATALOG:
+        if ql in (c["id"].lower(), c["symbol"].lower(), c["name"].lower()):
+            return c["id"], c["name"], c["symbol"]
+    for c in CRYPTO_CATALOG:
+        if ql == c["symbol"].lower() or c["name"].lower().startswith(ql):
+            return c["id"], c["name"], c["symbol"]
+    data = _get_json(f"{CG_BASE}/search", {"query": q})
+    coins = data.get("coins") or []
+    coins = sorted(
+        [c for c in coins if c.get("id")],
+        key=lambda c: (c.get("market_cap_rank") is None, c.get("market_cap_rank") or 10**9),
+    )
+    if not coins:
+        raise UnknownAsset(f"No coin matches '{q}'.")
+    best = coins[0]
+    return best["id"], best.get("name") or best["id"], (best.get("symbol") or "").upper()
+
+
+# ---- stocks -----------------------------------------------------------------
+def _normalize_ticker(raw: str) -> str:
+    t = (raw or "").strip().upper()
+    t = re.sub(r"\s+", "", t)
+    t = t.replace("$", "")
+    if "." in t:
+        base, _, suffix = t.rpartition(".")
+        if base and (suffix in EXCHANGE_SUFFIXES or base.isdigit()):
+            return f"{base}.{suffix}"  # 7203.T, VOD.L, 0700.HK keep their dot
+        return f"{base}-{suffix}"      # BRK.B -> BRK-B (Yahoo's share-class style)
+    return t
+
+
+def search_stock(text: str) -> list[dict]:
+    """Search Yahoo Finance by company name or partial ticker. No API key needed."""
+    q = (text or "").strip()
+    if not q:
+        raise UnknownAsset("Nothing to search for.")
+    data = _get_json(YAHOO_SEARCH, {"q": q, "quotesCount": "10", "newsCount": "0", "listsCount": "0"})
+    preferred = {"EQUITY": 0, "ETF": 1, "INDEX": 2, "MUTUALFUND": 3}
+    out: list[dict] = []
+    for item in data.get("quotes") or []:
+        if not isinstance(item, dict):
+            continue
+        symbol = (item.get("symbol") or "").strip().upper()
+        qtype = (item.get("quoteType") or "").upper()
+        if not symbol or qtype not in preferred:
+            continue
+        out.append({
+            "symbol": symbol,
+            "name": item.get("longname") or item.get("shortname") or symbol,
+            "exchange": _exchange_name(item.get("exchange") or item.get("exchDisp")),
+            "type": qtype,
+            "rank": preferred[qtype],
+        })
+    out.sort(key=lambda x: x["rank"])
+    return out[:6]
+
+
+def resolve_stock_query(text: str) -> tuple[str, str]:
+    """Company name or partial ticker -> (Yahoo symbol, company name)."""
+    q = (text or "").strip()
+    if not q:
+        raise UnknownAsset("No ticker given.")
+    try:
+        results = search_stock(q)
+    except NetworkError:
+        if OFFLINE:
+            raise
+        results = []
+    if results:
+        return results[0]["symbol"], results[0]["name"]
+    ticker = _normalize_ticker(q)
+    if re.search(r"\s", q) or not re.fullmatch(r"[A-Z0-9^][A-Z0-9.\-^=]{0,14}", ticker):
+        raise UnknownAsset(f"Couldn't find '{q}'.")
+    return ticker, ticker
+
+
+def _exchange_name(code: Any) -> str:
+    if not code:
+        return "—"
+    code = str(code)
+    return EXCHANGE_NAMES.get(code, code)
+
+
+def _parse_yf_news(raw: Any) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if isinstance(content, dict):
+            title = content.get("title") or ""
+            provider = (content.get("provider") or {}).get("displayName") or content.get("publisher") or ""
+            pub = content.get("pubDate") or content.get("displayTime") or ""
+            url = ((content.get("canonicalUrl") or {}).get("url")) or ""
         else:
-            df["volume"] = np.nan
-        df = df[~df.index.duplicated(keep="last")].sort_index().dropna(subset=["close"])
+            title = item.get("title") or ""
+            provider = item.get("publisher") or (item.get("provider") or {}).get("displayName") or ""
+            pub = item.get("providerPublishTime")
+            if isinstance(pub, (int, float)):
+                pub = datetime.fromtimestamp(pub, tz=timezone.utc).isoformat()
+            url = item.get("link") or ""
+        if title:
+            out.append({"title": title, "publisher": provider, "date": str(pub or ""), "url": url})
+        if len(out) >= 5:
+            break
+    return out
+
+
+def _stock_yfinance(ticker: str) -> dict:
+    try:
+        import logging
+
+        for _name in ("yfinance", "peewee", "urllib3"):
+            logging.getLogger(_name).setLevel(logging.CRITICAL)
+        import yfinance as yf
+    except Exception as exc:  # pragma: no cover
+        raise NetworkError("yfinance isn't installed.") from exc
+    try:
+        t = yf.Ticker(ticker)
+        with contextlib.redirect_stderr(io.StringIO()):
+            hist = t.history(period="1y", interval="1d", auto_adjust=False)
+    except Exception as exc:
+        raise NetworkError(f"Yahoo Finance unavailable ({exc.__class__.__name__}).") from exc
+    if hist is None or hist.empty or "Close" not in getattr(hist, "columns", []):
+        raise UnknownAsset(ticker)
+    idx = pd.to_datetime(hist.index)
+    try:
+        if idx.tz is not None:
+            idx = idx.tz_localize(None)
+    except Exception:
+        idx = pd.to_datetime(hist.index).tz_localize(None)
+    idx = idx.normalize()
+    raw_close = pd.to_numeric(hist["Close"], errors="coerce")
+    # Use split/dividend-adjusted closes for history (returns, RSI, drawdown,
+    # charts), but keep raw closes around for the latest price fallback.
+    if "Adj Close" in hist.columns:
+        hist_close = pd.to_numeric(hist["Adj Close"], errors="coerce")
+        if hist_close.notna().sum() == 0:
+            hist_close = raw_close
     else:
-        df = pd.DataFrame({"close": pd.Series(dtype="float64"), "volume": pd.Series(dtype="float64")})
-        df.index = pd.DatetimeIndex([], name="date")
+        hist_close = raw_close
+    vol = pd.to_numeric(hist["Volume"], errors="coerce") if "Volume" in hist.columns else pd.Series(np.nan, index=hist.index)
+    df = pd.DataFrame({"close": hist_close.values, "volume": vol.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
+    raw_df = pd.DataFrame({"close": raw_close.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
+    if df.empty:
+        raise UnknownAsset(ticker)
+    info: dict = {}
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            info = t.info or {}
+    except Exception:
+        info = {}
+    news: list[dict] = []
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            news = _parse_yf_news(t.news or [])
+    except Exception:
+        news = []
 
-    if price is None and len(df):
-        price = float(df["close"].iloc[-1])
-    prev_close: Optional[float] = None
-    if price is not None and chg is not None and chg > -0.999:
-        prev_close = price / (1.0 + chg)
-    elif len(df) >= 2:
-        prev_close = float(df["close"].iloc[-2])
-    if price is not None and prev_close is not None and chg is None:
-        chg = price / prev_close - 1.0 if prev_close else None
+    price = safe_float(info.get("currentPrice")) or safe_float(info.get("regularMarketPrice"))
+    prev_close = safe_float(info.get("previousClose")) or safe_float(info.get("regularMarketPreviousClose"))
+    if price is None:
+        price = float(raw_df["close"].iloc[-1]) if len(raw_df) else float(df["close"].iloc[-1])
+    if prev_close is None and len(raw_df) >= 2:
+        prev_close = float(raw_df["close"].iloc[-2])
+    dividend_yield = None
+    div_rate = safe_float(info.get("dividendRate"))
+    if div_rate and price:
+        dividend_yield = div_rate / price
+    else:
+        raw_dy = safe_float(info.get("dividendYield"))
+        if raw_dy is not None:
+            dividend_yield = raw_dy / 100.0 if raw_dy > 0.25 else raw_dy
 
-    year = df["close"].tail(365)
-    w52h = float(year.max()) if len(year) else cur("ath")
-    w52l = float(year.min()) if len(year) else None
-    ath = cur("ath")
-    ath_chg = safe_float((md.get("ath_change_percentage") or {}).get("usd")) if isinstance(md.get("ath_change_percentage"), dict) else None
-
-    day_high = cur("high_24h")
-    day_low = cur("low_24h")
-    # Keep the displayed 24-hour range internally consistent with the quote.
-    # Provider fields can briefly arrive out of sync during market updates.
-    if price is not None:
-        if day_high is not None:
-            day_high = max(day_high, price)
-        if day_low is not None:
-            day_low = min(day_low, price)
-
-    fundamentals = {
-        "market_cap": cur("market_cap"),
-        "rank": md.get("market_cap_rank"),
-        "volume_24h": cur("total_volume"),
-        "circulating": safe_float(md.get("circulating_supply")),
-        "total_supply": safe_float(md.get("total_supply")),
-        "max_supply": safe_float(md.get("max_supply")),
-        "ath": ath,
-        "ath_change_pct": ath_chg / 100.0 if ath_chg is not None else None,
-        "high_24h": day_high,
-        "low_24h": day_low,
-    }
-    return {
-        "kind": "crypto",
-        "id": cid,
-        "symbol": (coin.get("symbol") or cid).upper(),
-        "name": coin.get("name") or cid.title(),
+    meta = {
+        "name": info.get("longName") or info.get("shortName") or ticker,
+        "symbol": (info.get("symbol") or ticker).upper(),
+        "currency": info.get("currency") or "USD",
+        "exchange": _exchange_name(info.get("exchange") or info.get("fullExchangeName")),
         "price": price,
         "prev_close": prev_close,
-        "change_pct": chg,
-        "day_high": day_high,
-        "day_low": day_low,
-        "week52_high": w52h,
-        "week52_low": w52l,
-        "currency": "USD",
-        "exchange": "CoinGecko",
-        "source": "CoinGecko",
-        "fetched_at": local_now_str(),
-        "stale": stale_at is not None,
-        "stale_at": stale_at.strftime("%Y-%m-%d %H:%M") if stale_at else None,
-        "history": df,
-        "fundamentals": fundamentals,
-        "news": data.get("news") or [],
-        "benchmark_kind": "crypto",
+        "day_high": safe_float(info.get("regularMarketDayHigh")),
+        "day_low": safe_float(info.get("regularMarketDayLow")),
+        "week52_high": safe_float(info.get("fiftyTwoWeekHigh")),
+        "week52_low": safe_float(info.get("fiftyTwoWeekLow")),
+        "source": "Yahoo Finance",
+        "fundamentals": {
+            "market_cap": safe_float(info.get("marketCap")),
+            "trailing_pe": safe_float(info.get("trailingPE")),
+            "forward_pe": safe_float(info.get("forwardPE")),
+            "dividend_yield": dividend_yield,
+            "beta": safe_float(info.get("beta")),
+            "sector": info.get("sector"),
+            "industry": info.get("industry"),
+            "target_mean": safe_float(info.get("targetMeanPrice")),
+            "recommendation": info.get("recommendationKey"),
+            "avg_volume": safe_float(info.get("averageVolume")),
+        },
+        "news": news,
     }
+    return {"meta": meta, "history": _df_to_payload(df)}
 
 
+def _stock_yahoo_chart(ticker: str) -> dict:
+    if OFFLINE:
+        raise NetworkError("Offline mode is on — no internet requests.")
+    url = YAHOO_CHART.format(ticker=requests.utils.quote(ticker, safe="=-."))
+    try:
+        resp = requests.get(url, params={"range": "1y", "interval": "1d", "events": "split"},
+                            headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=15)
+    except requests.RequestException as exc:
+        raise NetworkError(f"Couldn't reach Yahoo Finance ({exc.__class__.__name__}).") from exc
+    if resp.status_code == 404:
+        raise UnknownAsset(ticker)
+    if resp.status_code == 429:
+        raise RateLimited("Yahoo Finance is rate-limiting us — try again in a minute.")
+    if resp.status_code >= 400:
+        raise NetworkError(f"Yahoo Finance returned HTTP {resp.status_code}.")
+    try:
+        data = resp.json()
+        result = data["chart"]["result"][0]
+    except Exception as exc:
+        raise UnknownAsset(ticker) from exc
+    meta_raw = result.get("meta") or {}
+    ts = result.get("timestamp") or []
+    indicators = result.get("indicators") or {}
+    quote = (indicators.get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    vols = quote.get("volume") or []
+    adj_raw = ((indicators.get("adjclose") or [{}])[0] or {}).get("adjclose") or []
+    rows = []
+    for i, t in enumerate(ts):
+        c = safe_float(closes[i]) if i < len(closes) else None
+        if c is None:
+            continue
+        a = safe_float(adj_raw[i]) if i < len(adj_raw) else None
+        v = safe_float(vols[i]) if i < len(vols) else None
+        rows.append((pd.Timestamp(t, unit="s").normalize(), a if a is not None else c, c, v))
+    if not rows:
+        raise UnknownAsset(ticker)
+    idx = pd.DatetimeIndex([r[0] for r in rows], name="date")
+    df = pd.DataFrame(
+        {"close": [r[1] for r in rows], "volume": [r[3] if r[3] is not None else np.nan for r in rows]},
+        index=idx,
+    ).sort_index()
+    df = df[~df.index.duplicated(keep="last")].dropna(subset=["close"])
+    raw_df = pd.DataFrame({"close": [r[2] for r in rows]}, index=idx).sort_index()
+    raw_df = raw_df[~raw_df.index.duplicated(keep="last")].dropna(subset=["close"])
+    price = safe_float(meta_raw.get("regularMarketPrice")) or float(raw_df["close"].iloc[-1])
+    # NOTE: for range=1y, Yahoo's chartPreviousClose is the close a YEAR ago, not
+    # yesterday's close — so take the previous day from the raw history itself.
+    if len(raw_df) >= 2:
+        prev_close = float(raw_df["close"].iloc[-2])
+    else:
+        prev_close = safe_float(meta_raw.get("previousClose")) or safe_float(meta_raw.get("chartPreviousClose"))
+    year = raw_df["close"].tail(365)
+    meta = {
+        "name": meta_raw.get("longName") or meta_raw.get("shortName") or ticker,
+        "symbol": (meta_raw.get("symbol") or ticker).upper(),
+        "currency": meta_raw.get("currency") or "USD",
+        "exchange": _exchange_name(meta_raw.get("fullExchangeName") or meta_raw.get("exchangeName")),
+        "price": price,
+        "prev_close": prev_close,
+        "day_high": safe_float(meta_raw.get("regularMarketDayHigh")),
+        "day_low": safe_float(meta_raw.get("regularMarketDayLow")),
+        "week52_high": safe_float(meta_raw.get("fiftyTwoWeekHigh")) or float(year.max()),
+        "week52_low": safe_float(meta_raw.get("fiftyTwoWeekLow")) or float(year.min()),
+        "source": "Yahoo Finance (chart API)",
+        "fundamentals": {"avg_volume": safe_float(meta_raw.get("regularMarketVolume"))},
+        "news": [],
+    }
+    return {"meta": meta, "history": _df_to_payload(df)}
 
+
+def _stock_stooq(ticker: str) -> dict:
+    if OFFLINE:
+        raise NetworkError("Offline mode is on — no internet requests.")
+    if any(ch in ticker for ch in "^=$"):
+        raise UnknownAsset(ticker)
+    url = STOOQ_CSV.format(ticker=ticker.lower())
+    try:
+        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=15)
+    except requests.RequestException as exc:
+        raise NetworkError(f"Couldn't reach Stooq ({exc.__class__.__name__}).") from exc
+    if resp.status_code != 200 or "Date," not in resp.text[:80]:
+        raise UnknownAsset(ticker)
+    try:
+        raw = pd.read_csv(io.StringIO(resp.text))
+    except Exception as exc:
+        raise UnknownAsset(ticker) from exc
+    if raw.empty or "Close" not in raw.columns:
+        raise UnknownAsset(ticker)
+    idx = pd.to_datetime(raw["Date"], errors="coerce").dt.normalize()
+    close = pd.to_numeric(raw["Close"], errors="coerce")
+    vol = pd.to_numeric(raw["Volume"], errors="coerce") if "Volume" in raw.columns else pd.Series(np.nan, index=raw.index)
+    df = pd.DataFrame({"close": close.values, "volume": vol.values}, index=pd.DatetimeIndex(idx, name="date")).dropna(subset=["close"])
+    cutoff = pd.Timestamp.now().normalize() - pd.Timedelta(days=370)
+    df = df[df.index >= cutoff].sort_index()
+    if df.empty:
+        raise UnknownAsset(ticker)
+    price = float(df["close"].iloc[-1])
+    prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else None
+    year = df["close"].tail(365)
+    meta = {
+        "name": ticker, "symbol": ticker, "currency": "USD", "exchange": "Stooq",
+        "price": price, "prev_close": prev_close, "day_high": None, "day_low": None,
+        "week52_high": float(year.max()), "week52_low": float(year.min()),
+        "source": "Stooq (fallback)", "fundamentals": {}, "news": [],
+    }
+    return {"meta": meta, "history": _df_to_payload(df)}
 
 
 def fetch_stock(ticker: str, force: bool = False) -> dict:
