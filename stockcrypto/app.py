@@ -1739,24 +1739,20 @@ def range_bar(price: Optional[float], low: Optional[float], high: Optional[float
 
 
 def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title: str = "") -> str:
-    """Draw each price move as a green, red, or neutral braille segment."""
+    """Draw one continuous price line, coloured by its overall direction."""
     try:
         import plotext as plt
     except Exception:
         return ""
     try:
         vals = [float(v) for v in closes]
-        if len(vals) < 2:
+        if len(vals) < 2 or not all(math.isfinite(v) and v > 0 for v in vals):
             return ""
         plt.clf()
-        xs = list(range(len(vals)))
-        # Plot each adjacent pair independently so a reversal changes colour
-        # exactly at the turning point instead of colouring the whole series
-        # from its first-to-last return.
-        for i in range(1, len(vals)):
-            previous, current = vals[i - 1], vals[i]
-            segment_color = "green" if current > previous else "red" if current < previous else "white"
-            plt.plot(xs[i - 1:i + 1], vals[i - 1:i + 1], color=segment_color, marker="braille")
+        direction = "green" if vals[-1] > vals[0] else "red" if vals[-1] < vals[0] else "white"
+        # Keep the history as one series on one shared scale. Separate
+        # two-point series can produce inconsistent scaling and broken lines.
+        plt.plot(list(range(len(vals))), vals, color=direction, marker="braille")
         plt.title(title)
         plt.plotsize(max(30, width), height)
         plt.theme("dark")
@@ -3898,7 +3894,7 @@ def render_live_frame(
         chart_title = "Recent price history · " + ("hourly · 24h" if spec.get("kind") == "crypto" else "5-minute · today")
         chart = plot_chart(
             chart_values,
-            width=max(30, min(console.width - 8, 72)),
+            width=max(30, min(console.width - 18, 60)),
             height=8,
             title=chart_title,
         )
