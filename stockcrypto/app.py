@@ -3980,8 +3980,9 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
     out = sys.stdout
     owns_alt_screen = not _ALT_SCREEN_ACTIVE
     if owns_alt_screen:
-        out.write("\x1b[?1049h\x1b[?25l")
-        out.flush()
+        out.write("\x1b[?1049h")
+    out.write("\x1b[?25l")
+    out.flush()
     start = time.time()
     last: Optional[dict] = None
     last_err: Optional[str] = None
@@ -4042,9 +4043,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                         return
                     time.sleep(0.05)
     finally:
+        out.write("\x1b[?25h")
         if owns_alt_screen:
-            out.write("\x1b[?25h\x1b[?1049l")
-            out.flush()
+            out.write("\x1b[?1049l")
+        out.flush()
 
 
 # ---- Glossary ----------------------------------------------------------------
