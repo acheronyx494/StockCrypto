@@ -9,18 +9,7 @@ import numpy as np
 import pandas as pd
 
 
-def clamp(value: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, value))
-
-
-def safe_float(value) -> Optional[float]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    return out if math.isfinite(out) else None
+from stockcrypto.utils import clamp, safe_float
 
 
 def period_return(closes: Optional[pd.Series], days: int) -> Optional[float]:
