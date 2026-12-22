@@ -61,7 +61,7 @@ def load_state(path: Path, clean_spec_entry, clean_alert_entry, spec_key, safe_f
         needs_backup = True
         migrated: dict[str, dict] = {}
         for entry in portfolio:
-            spec = _clean_spec_entry(entry)
+            spec = clean_spec_entry(entry)
             if spec is None or not isinstance(entry, dict):
                 continue
             qty = safe_float(entry.get("qty"))
