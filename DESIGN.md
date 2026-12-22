@@ -9,7 +9,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Goals
 
-- One Python file `StockCrypto.py` plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
+- A maintainable `stockcrypto/` Python package with a thin `StockCrypto.py` compatibility launcher, plus small launchers/installers for Windows, macOS and Linux (`StockCrypto.cmd`, `StockCrypto.sh`, `install.ps1`, `install.sh`); folder added to PATH so typing `StockCrypto` in any terminal runs it.
 - Ollama-style TUI menus (visual grammar taken from Ollama's bubbletea/lipgloss code).
 - Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range.
 - Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
@@ -19,7 +19,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 ## Non-goals
 
 - No real trading, order placement, predictions presented as fact, or financial advice. No API keys or accounts.
-- Not a multi-file package; one script as requested. No web server, no GUI toolkit, no database.
+- No web server, no GUI toolkit, no database. Keep the terminal-first experience and existing command surface while separating internal responsibilities into testable modules.
 
 ## Approaches considered
 
@@ -41,7 +41,8 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Files & install
 
-- `StockCrypto.py` — the whole program (one file; the app itself uses only the stdlib plus `requirements.txt`).
+- `StockCrypto.py` — compatibility entry point that preserves direct script execution and re-exports the public API during the migration.
+- `stockcrypto/` — internal package, split incrementally by responsibility; package modules must not depend on terminal rendering unless they own presentation.
 - `StockCrypto.cmd` / `StockCrypto.sh` — launchers (prefer `.venv`, then `python` / `py -3` / `python3`).
 - `install.ps1` / `install.sh` — create `.venv`, install dependencies, add `StockCrypto` to PATH.
 - `reports/` — saved `.txt`, `.html`, `-history.csv`.
