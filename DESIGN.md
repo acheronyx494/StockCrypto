@@ -23,7 +23,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 
 ## Approaches considered
 
-1. **Single script + custom ANSI TUI (Ollama look) + rich report + plotext charts + yfinance/CoinGecko** — picked. Exact Ollama menu look, polished report, real charts, rich data.
+1. **Python package + compatibility launcher + custom ANSI TUI (Ollama look) + rich report + plotext charts + yfinance/CoinGecko** — picked. Exact Ollama menu look, polished report, real charts, rich data.
 2. Pure stdlib only — rejected: no braille charts, no fundamentals, thinner report.
 3. `textual` app framework — rejected: heavy, changes the Ollama-style look.
 
@@ -69,7 +69,7 @@ Visual grammar copied from Ollama's `cmd/tui/tui.go` + `selector.go`:
 
 ## Menus & flows
 
-### Main menu — title `StockCrypto 1.2.2  ·  US market <open|closed|pre-market|after-hours>`
+### Main menu — title `StockCrypto 1.3.0  ·  US market <open|closed|pre-market|after-hours>`
 
 ```
 StockCrypto 1.2.0  ·  US market open
