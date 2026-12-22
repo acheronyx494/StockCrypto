@@ -42,7 +42,7 @@ def load_state(path: Path, clean_spec_entry, clean_alert_entry, spec_key, safe_f
         cleaned: list[dict] = []
         seen: set[str] = set()
         for entry in value:
-            spec = _clean_spec_entry(entry)
+            spec = clean_spec_entry(entry)
             if spec is None:
                 needs_backup = True
                 continue
@@ -113,7 +113,7 @@ def load_state(path: Path, clean_spec_entry, clean_alert_entry, spec_key, safe_f
     cleaned_alerts: list[dict] = []
     seen_alerts: set[tuple] = set()
     for entry in alerts:
-        alert = _clean_alert_entry(entry)
+        alert = clean_alert_entry(entry)
         if alert is None:
             needs_backup = True
             continue
@@ -145,7 +145,7 @@ def load_state(path: Path, clean_spec_entry, clean_alert_entry, spec_key, safe_f
         cleaned_history[day] = {"value": value, "cost": cost}
     if len(cleaned_history) > history_days:
         needs_backup = True
-        keep = sorted(cleaned_history)[-PORTFOLIO_HISTORY_DAYS:]
+        keep = sorted(cleaned_history)[-history_days:]
         cleaned_history = {k: cleaned_history[k] for k in keep}
     if len(cleaned_history) != len(history):
         needs_backup = True
@@ -154,7 +154,6 @@ def load_state(path: Path, clean_spec_entry, clean_alert_entry, spec_key, safe_f
     if needs_backup:
         backup_data_file(path)
     return data
-
 
 
 def save_state(path: Path, data: dict) -> None:
