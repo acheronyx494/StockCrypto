@@ -187,7 +187,7 @@ StockCrypto --help
 - Type to filter in pickers; the first row becomes `Look up "…"` when nothing matches
 - `More...` on the main menu expands inline to show Price alerts, Live ticker,
   Glossary, and About
-- Menus draw inline and clear themselves; each report starts on a clean screen (the terminal is cleared first)
+- Interactive startup clears previous shell output once, then keeps the menu and reports in the same normal, scrollable terminal; no alternate screen or extra window is opened
 - After a report: look up another, compare, live ticker, toggle watchlist, add to
   portfolio, set a price alert, save TXT / HTML / CSV, or quit
 - `a` adds and `d` removes inside the Watchlist and Portfolio menus; both menus

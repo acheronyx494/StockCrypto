@@ -1368,6 +1368,20 @@ finally:
     sc.DATA_FILE = _orig_data_file_new
     _td_new.cleanup()
 
+print("== clean startup screen ==")
+class _FakeCleanScreenTTY(io.StringIO):
+    def isatty(self):
+        return True
+
+_clean_out = _FakeCleanScreenTTY()
+_clean_console = sc.Console(file=_clean_out, force_terminal=False)
+sc._clear_startup_screen(_clean_console)
+check(
+    "startup clears old scrollback and visible screen",
+    _clean_out.getvalue() == "\x1b[3J\x1b[2J\x1b[H",
+    repr(_clean_out.getvalue()),
+)
+
 print("== launcher files ==")
 _repo = Path(__file__).resolve().parent.parent
 _cmd_bytes = (_repo / "StockCrypto.cmd").read_bytes()
