@@ -1,6 +1,6 @@
 # StockCrypto — Design
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 Status: working design notes
 
 ## Intent
@@ -68,7 +68,7 @@ Visual grammar copied from Ollama's `cmd/tui/tui.go` + `selector.go`:
 
 ## Menus & flows
 
-### Main menu — title `StockCrypto 1.2.1  ·  US market <open|closed|pre-market|after-hours>`
+### Main menu — title `StockCrypto 1.2.2  ·  US market <open|closed|pre-market|after-hours>`
 
 ```
 StockCrypto 1.2.0  ·  US market open
@@ -130,7 +130,7 @@ The report ends with the `Not financial advice` footer.
 
 ### Menu rendering
 
-All interactive menus draw **inline** on the normal screen (no alternate screen buffer) and clear themselves when closed, so nothing flashes or disappears: a report, table or panel printed before a follow-up menu stays visible above it. Reports remain in terminal scrollback after quitting.
+All interactive menus draw **inline** on the normal screen (no alternate screen buffer) and clear themselves when closed. `render_report` clears the visible screen first (`\x1b[2J\x1b[H`), so every report starts alone on a clean screen instead of stacking on top of the previous one.
 
 ### Market overview
 

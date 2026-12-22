@@ -195,6 +195,28 @@ for h in ["QUICK LOOK", "PERFORMANCE", "TREND", "RISK", "FUNDAMENTALS", "NEWS", 
 check("report has no WHAT THIS MEANS", "WHAT THIS MEANS" not in txt and "What this means" not in txt)
 check("report has no summary text", m["summary"] not in txt)
 check("report ends with disclaimer", txt.strip().splitlines()[-1] == "Not financial advice — prices can be delayed or wrong.")
+
+print("== _clear_screen ==")
+class _FakeTtyFile:
+    def __init__(self):
+        self.out = io.StringIO()
+    def isatty(self):
+        return True
+    def write(self, s):
+        self.out.write(s)
+    def flush(self):
+        pass
+
+_f = _FakeTtyFile()
+_con_tty = Console(file=_f, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+sc._clear_screen(_con_tty)
+check("_clear_screen writes clear on tty console", "\x1b[2J\x1b[H" in _f.out.getvalue())
+_buf_ns = io.StringIO()
+_con_ns = Console(file=_buf_ns, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
+sc._clear_screen(_con_ns)
+check("_clear_screen no-op on non-tty console", "\x1b[2J" not in _buf_ns.getvalue())
+sc.render_report(asset, m, _con_ns)
+check("render_report on non-tty does not write escape", "\x1b[2J" not in _buf_ns.getvalue())
 check("report has name", "Test Corp (TEST)" in txt)
 check("report has news", "Test headline" in txt)
 text_export = sc.report_to_text(asset, m)
@@ -732,10 +754,10 @@ finally:
     sc.OFFLINE = False
 
 # ---------------------------------------------------------------------------
-# Tests for 1.2.1 features (all offline / monkeypatched)
+# Tests for 1.2.2 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
-print("== 1.2.1 version & help ==")
-check("version is 1.2.1", sc.VERSION == "1.2.1", sc.VERSION)
+print("== 1.2.2 version & help ==")
+check("version is 1.2.2", sc.VERSION == "1.2.2", sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
@@ -776,7 +798,7 @@ finally:
     sc.Menu = _orig_menu_cls_main
 _base_vals = [i.value for i in _main_captured["items"]]
 _exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
-check("main menu title has version + market", "StockCrypto 1.2.1" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu title has version + market", "StockCrypto 1.2.2" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
 check("main menu has daily digest", "digest" in _base_vals, _base_vals)
 check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
 

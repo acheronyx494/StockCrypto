@@ -62,7 +62,7 @@ except ImportError as _exc:  # pragma: no cover
 # Constants
 # ---------------------------------------------------------------------------
 APP_NAME = "StockCrypto"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = BASE_DIR / "reports"
 CACHE_DIR = BASE_DIR / "cache"
@@ -3357,7 +3357,24 @@ def _fundamental_rows(asset: dict, m: dict) -> list[tuple[str, str]]:
     return rows
 
 
+def _clear_screen(console: Console) -> None:
+    """Clear the visible terminal so a new report starts on a clean screen.
+
+    No-op for consoles that aren't attached to a real terminal (tests,
+    plain-text export).
+    """
+    try:
+        f = console.file
+        if f is None or not hasattr(f, "isatty") or not f.isatty():
+            return
+        f.write("\x1b[2J\x1b[H")
+        f.flush()
+    except Exception:
+        pass
+
+
 def render_report(asset: dict, m: dict, console: Console, *, show_chart: bool = True) -> None:
+    _clear_screen(console)
     name = asset.get("name") or asset.get("symbol") or "?"
     sym = asset.get("symbol") or ""
     kind = asset.get("kind", "stock")
