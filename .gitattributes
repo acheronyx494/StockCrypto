@@ -6,3 +6,8 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.ps1 text eol=crlf
+
+# Make sure the launchers/installers always count in the language bar
+*.sh linguist-language=Shell
+*.ps1 linguist-language=PowerShell
+*.cmd linguist-language=Batchfile
