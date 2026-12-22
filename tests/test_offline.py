@@ -200,7 +200,7 @@ print("== directional chart colours ==")
 _plot_calls = []
 _fake_plotext = types.SimpleNamespace(
     clf=lambda: None,
-    plot=lambda xs, ys, **kwargs: _plot_calls.append((list(xs), list(ys), kwargs.get("color"))),
+    plot=lambda xs, ys, **kwargs: _plot_calls.append((list(xs), list(ys), dict(kwargs))),
     title=lambda value: None,
     plotsize=lambda width, height: None,
     theme=lambda value: None,
@@ -211,8 +211,8 @@ sys.modules["plotext"] = _fake_plotext
 try:
     _chart = sc.plot_chart([10, 12, 9, 9, 11], title="TEST")
     check("chart plots each adjacent move separately", len(_plot_calls) == 4, _plot_calls)
-    check("chart colours rises green, falls red, flats neutral", [p[2] for p in _plot_calls] == ["green", "red", "white", "green"], _plot_calls)
-    check("chart retains braille markers", all(p[2] in ("green", "red", "white") for p in _plot_calls) and _chart == "fake-chart")
+    check("chart colours rises green, falls red, flats neutral", [p[2].get("color") for p in _plot_calls] == ["green", "red", "white", "green"], _plot_calls)
+    check("chart retains braille markers", all(p[2].get("marker") == "braille" for p in _plot_calls) and _chart == "fake-chart")
 finally:
     if _orig_plotext is None:
         sys.modules.pop("plotext", None)
@@ -221,7 +221,7 @@ finally:
 
 _spark = sc.colored_sparkline([10, 12, 9, 9, 11])
 check("directional sparkline keeps its glyphs", str(_spark) == sc.sparkline([10, 12, 9, 9, 11]))
-check("directional sparkline colours rising and falling points", [span.style for span in _spark.spans] == ["bold green", "bold red", "dim", "bold green"], [str(span.style) for span in _spark.spans])
+check("directional sparkline colours rising and falling points", [str(span.style) for span in _spark.spans] == ["dim", "bold green", "bold red", "dim", "bold green"], [str(span.style) for span in _spark.spans])
 
 print("== _clear_screen ==")
 class _FakeTtyFile:
