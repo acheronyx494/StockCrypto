@@ -39,6 +39,7 @@ try:
     import requests
     from scipy import stats as sps
     from rich import box
+    from rich.cells import cell_len
     from rich.columns import Columns
     from rich.console import Console
     from rich.panel import Panel
@@ -413,10 +414,13 @@ class Menu:
         expanded_items: Optional[list[MenuItem]] = None,
         custom_item_factory: Optional[Callable[[str], Optional[MenuItem]]] = None,
         hotkeys: Optional[dict[str, str]] = None,
+        inline: bool = True,
         keys: Optional[Iterable[str]] = None,
         out: Optional[Any] = None,
     ) -> None:
         self.title = title
+        self.inline = inline
+        self._drawn_lines = 0
         self.hotkeys = dict(hotkeys) if hotkeys else {}
         self.last_value: Any = None
         self.base_items = list(items)
@@ -515,7 +519,29 @@ class Menu:
         lines.append(f"{HELP_STYLE}{self.help_text}{ANSI_RESET}")
         return "\n".join(lines)
 
+    def _visual_lines(self, text: str) -> int:
+        width = max(20, term_width() - 1)
+        total = 0
+        for ln in text.split("\n"):
+            total += max(1, math.ceil(cell_len(strip_ansi(ln)) / width))
+        return total
+
+    def _clear_inline(self, out: Any) -> None:
+        if self._drawn_lines <= 0:
+            return
+        if self._drawn_lines > 1:
+            out.write(f"\x1b[{self._drawn_lines - 1}A")
+        out.write("\r\x1b[J")
+        self._drawn_lines = 0
+
     def _draw(self, out: Any) -> None:
+        if self.inline:
+            self._clear_inline(out)
+            text = self.render()
+            out.write(text)
+            out.flush()
+            self._drawn_lines = self._visual_lines(text)
+            return
         out.write("\x1b[2J\x1b[H" + self.render())
         out.flush()
 
@@ -567,7 +593,10 @@ class Menu:
         out = self.out or sys.stdout
         interactive = self.keys is None
         if interactive:
-            out.write("\x1b[?1049h\x1b[?25l")
+            if self.inline:
+                out.write("\x1b[?25l")
+            else:
+                out.write("\x1b[?1049h\x1b[?25l")
             out.flush()
         try:
             while True:
@@ -610,7 +639,11 @@ class Menu:
                         self.cursor = 0
         finally:
             if interactive:
-                out.write("\x1b[?25h\x1b[?1049l")
+                if self.inline:
+                    self._clear_inline(out)
+                    out.write("\x1b[?25h")
+                else:
+                    out.write("\x1b[?25h\x1b[?1049l")
                 out.flush()
 
     # -- numbered fallback for non-TTY stdin ------------------------------------
@@ -3255,6 +3288,7 @@ def flow_watchlist(console: Console) -> None:
                     MenuItem("Back", "Return to the main menu", "back"),
                 ],
                 filterable=False,
+                inline=True,
                 help_text="↑/↓ navigate • enter select • esc back",
             ).run()
             if choice == "add":
@@ -3286,6 +3320,7 @@ def flow_watchlist(console: Console) -> None:
             items,
             filterable=False,
             hotkeys={"a": "__add__", "d": "__remove__"},
+            inline=True,
             help_text="↑/↓ navigate • enter open report • A add • D remove • esc back",
         )
         choice = menu.run()
@@ -3561,6 +3596,7 @@ def flow_portfolio(console: Console) -> None:
                     MenuItem("Back", "Return to the main menu", "back"),
                 ],
                 filterable=False,
+                inline=True,
                 help_text="↑/↓ navigate • enter select • esc back",
             ).run()
             if choice == "add":
@@ -3614,6 +3650,7 @@ def flow_portfolio(console: Console) -> None:
             items,
             filterable=False,
             hotkeys={"a": "__add__", "d": "__remove__"},
+            inline=True,
             help_text="↑/↓ navigate • enter open report • A add/update • D remove • esc back",
         )
         choice = menu.run()
@@ -3640,7 +3677,23 @@ def flow_portfolio(console: Console) -> None:
 
 
 # ---- Live ticker -------------------------------------------------------------
-def render_live_frame(spec: dict, tick: dict, elapsed: float, console: Console, error: Optional[str] = None) -> None:
+def _interval_label(seconds: float) -> str:
+    """Human wording for a refresh interval: 60 -> 'every minute', 5 -> 'every 5s'."""
+    if seconds >= 60 and abs(seconds % 60) < 1e-6:
+        minutes = int(seconds // 60)
+        return "every minute" if minutes == 1 else f"every {minutes} min"
+    return f"every {seconds:g}s"
+
+
+def render_live_frame(
+    spec: dict,
+    tick: dict,
+    elapsed: float,
+    console: Console,
+    error: Optional[str] = None,
+    interactive: bool = True,
+    interval: float = 60.0,
+) -> None:
     price = safe_float(tick.get("price"))
     chg = safe_float(tick.get("change_pct"))
     if chg is not None and chg > 0.0005:
@@ -3676,13 +3729,21 @@ def render_live_frame(spec: dict, tick: dict, elapsed: float, console: Console, 
     if error:
         console.print(Text(f"  Connection hiccup — retrying… ({error})", style="yellow"))
     stamp = datetime.now().strftime("%H:%M:%S")
-    console.print(Text(f"  Updated {stamp} · watching for {elapsed:.0f}s · refreshes every 5s", style="dim"))
-    console.print(Text("  Press any key to stop.", style="dim"))
+    if interactive:
+        console.print(
+            Text(
+                f"  Updated {stamp} · watching for {elapsed:.0f}s · refreshes {_interval_label(interval)}",
+                style="dim",
+            )
+        )
+        console.print(Text("  Press any key to stop.", style="dim"))
+    else:
+        console.print(Text(f"  As of {stamp}", style="dim"))
     console.print()
     console.print(Text("  " + DISCLAIMER, style="dim"))
 
 
-def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] = None, interval: float = 5.0) -> None:
+def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] = None, interval: float = 60.0) -> None:
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
     if not interactive:
         ticks = max_ticks or 1
@@ -3694,7 +3755,7 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     Panel(Text(str(exc)), title="Live ticker", title_align="left", border_style="red", box=box.ROUNDED)
                 )
                 return
-            render_live_frame(spec, tick, i * interval, console)
+            render_live_frame(spec, tick, i * interval, console, interactive=False, interval=interval)
             if i + 1 < ticks and interval > 0:
                 time.sleep(interval)
         return
@@ -3702,41 +3763,75 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
         import msvcrt
     except ImportError:
         msvcrt = None
+    import threading
+
+    def stop_pressed() -> bool:
+        if msvcrt is not None and msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("\x00", "\xe0"):
+                msvcrt.getwch()
+            return True
+        return False
+
     out = sys.stdout
-    out.write("\x1b[2J\x1b[H")
+    out.write("\x1b[?1049h\x1b[?25l")
     out.flush()
     start = time.time()
     last: Optional[dict] = None
     last_err: Optional[str] = None
     next_fetch = 0.0
+    state: dict[str, Any] = {"tick": None, "err": None, "done": False}
+    worker: Optional[threading.Thread] = None
+
+    def do_fetch() -> None:
+        try:
+            state["tick"] = fetch_live(spec)
+            state["err"] = None
+        except Exception as exc:
+            state["err"] = str(exc) or exc.__class__.__name__
+        finally:
+            state["done"] = True
+
     try:
         while True:
             now = time.time()
-            if now >= next_fetch:
-                try:
-                    last = fetch_live(spec)
+            if worker is None and now >= next_fetch:
+                state["done"] = False
+                worker = threading.Thread(target=do_fetch, daemon=True)
+                worker.start()
+            if worker is not None and state["done"]:
+                if state["tick"] is not None:
+                    last = state["tick"]
                     last_err = None
-                except Exception as exc:
-                    last_err = str(exc) or exc.__class__.__name__
+                else:
+                    last_err = state["err"]
+                state["tick"] = None
+                worker = None
                 next_fetch = time.time() + max(0.2, interval)
             if last is not None:
-                render_live_frame(spec, last, time.time() - start, console, error=last_err)
+                render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
             else:
                 console.clear()
                 console.print()
                 console.print(Text(f"  {spec.get('name') or spec.get('id')}  ·  LIVE", style="bold"))
                 console.print()
-                console.print(Text(f"  Couldn't fetch a price yet: {last_err}", style="yellow"))
-                console.print(Text("  Retrying every 5s… press any key to stop.", style="dim"))
+                console.print(
+                    Text(
+                        f"  Couldn't fetch a price yet: {last_err or 'contacting the data provider…'}",
+                        style="yellow",
+                    )
+                )
+                console.print(Text(f"  Retrying {_interval_label(interval)}… press any key to stop.", style="dim"))
             while time.time() < next_fetch:
-                if msvcrt is not None and msvcrt.kbhit():
-                    ch = msvcrt.getwch()
-                    if ch in ("\x00", "\xe0"):
-                        msvcrt.getwch()
+                if stop_pressed():
+                    return
+                time.sleep(0.05)
+            while worker is not None and not state["done"]:
+                if stop_pressed():
                     return
                 time.sleep(0.05)
     finally:
-        out.write("\x1b[?25h")
+        out.write("\x1b[?25h\x1b[?1049l")
         out.flush()
 
 
@@ -4011,7 +4106,7 @@ def _error_menu(title: str, message: str, retry: bool = True) -> str:
         items.append(MenuItem("Retry", "Try fetching it again", "retry"))
     items.append(MenuItem("Back", "Go back", "back"))
     items.append(MenuItem("Quit", "Exit StockCrypto", "quit"))
-    choice = Menu(title, items, filterable=False, help_text="↑/↓ navigate • enter select • esc back").run()
+    choice = Menu(title, items, filterable=False, inline=True, help_text="↑/↓ navigate • enter select • esc back").run()
     return choice or "back"
 
 
@@ -4068,7 +4163,7 @@ def flow_after_report(asset: dict, m: dict, console: Console) -> str:
         items = [
             MenuItem("Look up another", "Pick another coin or stock", "another"),
             MenuItem("Compare with this asset", "Put it head-to-head with something else", "compare"),
-            MenuItem("Live ticker", "Watch this price refresh every 5 seconds", "live"),
+            MenuItem("Live ticker", "Watch this price refresh every minute", "live"),
             MenuItem(
                 "Remove from watchlist" if in_wl else "Add to watchlist",
                 "Stop tracking it on your watchlist" if in_wl else "Track it with live prices on your watchlist",
@@ -4081,7 +4176,7 @@ def flow_after_report(asset: dict, m: dict, console: Console) -> str:
             MenuItem("Quit", "Exit StockCrypto", "quit"),
         ]
         choice = Menu(
-            "What next?", items, filterable=False, help_text="↑/↓ navigate • enter select • esc back"
+            "What next?", items, filterable=False, inline=True, help_text="↑/↓ navigate • enter select • esc back"
         ).run()
         if choice is None:
             return "back"
@@ -4154,6 +4249,7 @@ def flow_overview(console: Console) -> None:
                 MenuItem("Back", "Return to the main menu", "back"),
             ],
             filterable=False,
+            inline=True,
             help_text="↑/↓ navigate • enter select • esc back",
         ).run()
         if choice == "lookup":
@@ -4213,6 +4309,7 @@ def flow_compare(console: Console, prefill: Optional[dict] = None) -> None:
                 MenuItem("Back", "Return", "back"),
             ],
             filterable=False,
+            inline=True,
             help_text="↑/↓ navigate • enter select • esc back",
         ).run()
         if choice != "again":
@@ -4231,7 +4328,7 @@ def main_menu() -> Optional[str]:
         MenuItem("More...", "Show extra tools — live ticker, glossary, about", "__more__"),
     ]
     expanded = base[:-1] + [
-        MenuItem("Live ticker", "Watch one price refresh every 5 seconds in the terminal", "live"),
+        MenuItem("Live ticker", "Watch one price refresh every minute in the terminal", "live"),
         MenuItem("Glossary", "Plain-English explanations of investing jargon", "glossary"),
         MenuItem("About & disclaimer", "Version, data sources and the fine print", "about"),
     ]
@@ -4405,7 +4502,8 @@ def build_parser() -> argparse.ArgumentParser:
             "  StockCrypto bitcoin          report for Bitcoin\n"
             "  StockCrypto --compare AAPL bitcoin\n"
             "  StockCrypto --overview       market overview\n"
-            "  StockCrypto --live ethereum  live ticker\n"
+            "  StockCrypto --live ethereum  live ticker (refreshes every 60s by default)\n"
+            "  StockCrypto --live AAPL --interval 30   refresh every 30 seconds\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -4415,6 +4513,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--overview", action="store_true", help="print the market overview and exit")
     parser.add_argument("--compare", nargs=2, metavar=("ASSET_A", "ASSET_B"), help="compare two assets")
     parser.add_argument("--live", metavar="ASSET", help="live ticker for one asset")
+    parser.add_argument(
+        "--interval", type=float, default=60.0, metavar="SECONDS",
+        help="live ticker refresh interval in seconds (default 60)",
+    )
     parser.add_argument("--no-color", action="store_true", help="turn off colours")
     return parser
 
@@ -4461,7 +4563,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             except (UnknownAsset, NetworkError) as exc:
                 console.print(Text(f"Couldn't find '{args.live}': {exc}", style="bold red"))
                 return 1
-            flow_live_ticker(spec, console)
+            flow_live_ticker(spec, console, interval=max(1.0, args.interval))
             return 0
         if args.asset:
             return flow_direct(args.asset, console)

@@ -276,6 +276,60 @@ con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, le
 sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
+check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
+check("interval label", sc._interval_label(60) == "every minute" and sc._interval_label(30) == "every 30s" and sc._interval_label(120) == "every 2 min")
+check("cli interval default 60", sc.build_parser().parse_args(["--live", "AAPL"]).interval == 60.0)
+check("cli interval override", sc.build_parser().parse_args(["--live", "AAPL", "--interval", "15"]).interval == 15.0)
+
+print("== inline menus (no alternate screen) ==")
+check("menu inline by default", sc.Menu("Pick", items, filterable=False).inline is True)
+buf_inline = io.StringIO()
+m_inline = sc.Menu("What next?", items, filterable=False)
+m_inline._draw(buf_inline)
+first = buf_inline.getvalue()
+m_inline._draw(buf_inline)
+both = buf_inline.getvalue()
+check("inline draw uses relative redraw", "\x1b[?1049" not in both and "\x1b[2J" not in both and "\x1b[J" in both and "\x1b[" in both[len(first):], repr(both[:120]))
+
+
+class _FakeTTY(io.StringIO):
+    def isatty(self):
+        return True
+
+
+old_in, old_out, old_rk = sys.stdin, sys.stdout, sc.read_key
+fake_in, fake_out = _FakeTTY(), _FakeTTY()
+_key_seq = iter(["down", "enter"])
+sc.read_key = lambda: next(_key_seq, "enter")
+sys.stdin, sys.stdout = fake_in, fake_out
+try:
+    m_tty = sc.Menu("Pick", items, filterable=False)
+    val_tty = m_tty.run()
+finally:
+    sys.stdin, sys.stdout, sc.read_key = old_in, old_out, old_rk
+tty_out = fake_out.getvalue()
+check("interactive inline menu value", val_tty == 1, val_tty)
+check("interactive inline no alt screen", "\x1b[?1049" not in tty_out and "\x1b[?25l" in tty_out and "\x1b[J" in tty_out and "\x1b[?25h" in tty_out, repr(tty_out[:160]))
+
+captured = {}
+
+
+class _StubMenu:
+    def __init__(self, title, items, **kw):
+        captured.update(kw)
+        captured["title"] = title
+
+    def run(self):
+        return None
+
+
+orig_menu = sc.Menu
+sc.Menu = _StubMenu
+try:
+    res_after = sc.flow_after_report(asset, m, con)
+finally:
+    sc.Menu = orig_menu
+check("after-report menu inline", captured.get("inline") is True and res_after == "back", captured)
 
 if _orig_data is None:
     _data_file.unlink(missing_ok=True)

@@ -40,7 +40,8 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Paper portfolio** — record pretend holdings, see total value, profit/loss,
   today's move, allocation bar and weights.
 - **Live ticker** — a clearly highlighted price (green up, red down) that refreshes
-  every 5 seconds in the terminal (press any key to stop).
+  every minute in the terminal (press any key to stop; use `--interval SECONDS` to
+  change the pace).
 - **Glossary** — 15 investing terms explained in plain English with examples.
 - **Exports** — save the current report as `.txt`, a self-contained `.html` page
   (with inline SVG chart) or a 1-year `.csv` history, into the `reports\` folder.
@@ -102,7 +103,8 @@ StockCrypto bitcoin          report for Bitcoin
 StockCrypto tesla            name lookup → TSLA
 StockCrypto --compare AAPL bitcoin
 StockCrypto --overview       market overview
-StockCrypto --live ethereum  live ticker (any key to stop)
+StockCrypto --live ethereum  live ticker, refreshes every minute (any key to stop)
+StockCrypto --live AAPL --interval 30   refresh every 30 seconds
 StockCrypto --offline AAPL   use saved data only, no network
 StockCrypto --no-color       turn off colours
 StockCrypto --version
@@ -114,6 +116,8 @@ StockCrypto --help
 - `↑` / `↓` (or `j` / `k`) to move, `enter` to select, `esc` to go back / quit
 - Type to filter in pickers; the first row becomes `Look up "…"` when nothing matches
 - `More...` on the main menu expands inline to show Live ticker, Glossary, and About
+- Menus draw inline and clear themselves, so reports and tables stay on screen above
+  the follow-up menu and remain in scrollback after you quit
 - After a report: look up another, compare, live ticker, toggle watchlist, add to
   portfolio, save TXT / HTML / CSV, or quit
 - `a` adds and `d` removes inside the Watchlist and Portfolio menus

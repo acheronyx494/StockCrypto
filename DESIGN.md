@@ -123,9 +123,13 @@ Rich-rendered terminal report (green up / red down / neutral grey, rounded panel
 `Look up another` · `Compare with this asset` · `Live ticker` · `Add to watchlist` / `Remove from watchlist` (toggle label) · `Add to portfolio` · `Save report (.txt)` · `Save HTML report` · `Save history CSV` · `Quit`.
 
 - **Save .txt** — plain text (ANSI stripped) → `reports\<slug>-YYYY-MM-DD.txt`, prints path.
-- **Save HTML** — self-contained dark HTML with inline SVG price chart + all stats + news + summary → `reports\<slug>-YYYY-MM-DD.html`; offers to open in default browser (`webbrowser`).
+- **Save HTML** — self-contained dark HTML with inline SVG price chart + all stats + news + summary → `reports\<slug>-YYYY-MM-DD.html` (file only; nothing is opened in a browser).
 - **Save CSV** — full 1-year history via `DataFrame.to_csv` → `reports\<slug>-history.csv`.
-- **Live ticker** — full-screen: price shown as plain text colored by direction (green up, red down, white flat), ▲/▼ today $ and %, day range, elapsed time, refresh every 5 s, any key stops; graceful message if network drops.
+- **Live ticker** — full-screen (alternate screen buffer, restored on exit): price shown as plain text colored by direction (green up, red down, white flat), ▲/▼ today $ and %, day range, elapsed time, refresh every minute by default (`--interval SECONDS` to change), any key stops; graceful message if network drops.
+
+### Menu rendering
+
+All interactive menus draw **inline** on the normal screen (no alternate screen buffer) and clear themselves when closed, so nothing flashes or disappears: a report, table or panel printed before a follow-up menu stays visible above it. Reports remain in terminal scrollback after quitting.
 
 ### Market overview
 
