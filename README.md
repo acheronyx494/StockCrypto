@@ -83,9 +83,11 @@ The application is organized as a Python package. `StockCrypto.py` remains as a 
 
 - `stockcrypto/config.py` — shared configuration and constants.
 - `stockcrypto/errors.py` — provider and domain exceptions.
+- `stockcrypto/catalog.py` — built-in stock, crypto, and benchmark catalogs.
 - `stockcrypto/providers/http.py` — retrying, size-limited HTTP JSON client.
 - `stockcrypto/analysis.py` — reusable time-series and risk calculations.
-- `stockcrypto/storage.py` — atomic JSON persistence helpers.
+- `stockcrypto/cache.py` — cache lifecycle, freshness, and pruning.
+- `stockcrypto/storage.py` and `stockcrypto/state.py` — atomic JSON persistence and state migration.
 - `stockcrypto/models.py` — typed shapes for normalized application data.
 - `stockcrypto/cli.py` and `stockcrypto/__main__.py` — package command entry points.
 - `tests/` — offline regression and package-level tests.
@@ -160,7 +162,7 @@ pip install -r requirements.txt
 python StockCrypto.py
 ```
 
-The package can also be installed with `python -m pip install .`, then run with `StockCrypto` or `python -m stockcrypto`.
+The package can also be installed with `python -m pip install .`, then run with `StockCrypto` or `python -m stockcrypto`. Installed builds keep user data in `~/.stockcrypto` (or `%USERPROFILE%\\.stockcrypto` on Windows); set `STOCKCRYPTO_HOME` to choose another location.
 
 ## Usage
 
