@@ -217,9 +217,9 @@ try:
         [10, 12, 9, 9, 11], title="TEST",
         time_labels=("24h ago", "12h ago", "Now"), x_values=[100.0, 200.0, 300.0, 400.0, 500.0], current_price=11.5,
     )
-    check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [0, 1, 2, 3, 4] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
+    check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [100.0, 200.0, 300.0, 400.0, 500.0] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
     check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
-    check("chart keeps braille line and current-price marker", _plot_calls[0][2].get("marker") == "braille" and _scatter_calls == [([4], [11.5], {"color": "yellow", "marker": "●"})], _scatter_calls)
+    check("chart keeps braille line and current-price marker", _plot_calls[0][2].get("marker") == "braille" and _scatter_calls == [([500.0], [11.5], {"color": "yellow", "marker": "●"})], _scatter_calls)
     check("chart has timestamp-aligned time-axis labels", _x_ticks == [([100.0, 300.0, 500.0], ["24h ago", "12h ago", "Now"])], _x_ticks)
     check("chart uses padded local price range", len(_y_limits) == 1 and _y_limits[0][0] < 9 and _y_limits[0][1] > 12, _y_limits)
     check("chart output generated", _chart == "fake-chart")
