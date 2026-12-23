@@ -43,12 +43,20 @@ echo "Installing dependencies ..."
 .venv/bin/python -m pip install --quiet --upgrade pip
 .venv/bin/python -m pip install --quiet -r requirements.txt
 
+echo "Building the optional Rust history processor (Python fallback remains available) ..."
+if ! .venv/bin/python -m pip install --quiet --no-deps -e .; then
+    echo "The package install failed. Check the build output above and try again."
+    exit 1
+fi
+
 echo "Checking the install ..."
 if ! .venv/bin/python -c 'import numpy, pandas, scipy, rich, plotext, yfinance, requests' >/dev/null 2>&1; then
     echo "The packages installed, but importing them failed."
     echo "Try deleting the .venv folder and running ./install.sh again."
     exit 1
 fi
+RUST_STATUS=$(.venv/bin/python -c 'from stockcrypto.providers.normalize import RUST_ACCELERATION_AVAILABLE; print("enabled" if RUST_ACCELERATION_AVAILABLE else "Python fallback")')
+echo "History processor: $RUST_STATUS"
 if ! VERSION=$(.venv/bin/python -X utf8 StockCrypto.py --version); then
     echo "StockCrypto couldn't start after installing. Check the error above."
     exit 1

@@ -13,6 +13,7 @@ from stockcrypto.analysis import compute_rsi, monte_carlo, period_return
 from stockcrypto.errors import NetworkError, UnknownAsset
 from stockcrypto.models import AssetSpec, PortfolioHolding
 from stockcrypto.providers.http import get_json
+from stockcrypto.providers.normalize import _df_from_payload
 from stockcrypto.storage import load_json, save_json
 
 
@@ -21,7 +22,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.2")
+        self.assertEqual(StockCrypto.VERSION, "1.3.4")
 
 
 class LiveTickerTests(unittest.TestCase):
@@ -91,6 +92,26 @@ class LiveTickerTests(unittest.TestCase):
         self.assertEqual(plotted, [[100.0, 101.0], [100.0, 101.0, 102.0], [100.0, 101.0, 102.0, 103.0]])
 
 
+class HistoryNormalizationTests(unittest.TestCase):
+    def test_history_is_sorted_deduplicated_and_invalid_closes_removed(self):
+        frame = _df_from_payload({
+            "dates": ["2026-01-02", "2026-01-01", "2026-01-02", "2026-01-03"],
+            "close": [20.0, 10.0, 21.0, None],
+            "volume": [200.0, 100.0, 210.0, 300.0],
+        })
+        self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-02"])
+        self.assertEqual(frame["close"].tolist(), [10.0, 21.0])
+        self.assertEqual(frame["volume"].tolist(), [100.0, 210.0])
+
+    def test_mismatched_volume_length_becomes_missing_values(self):
+        frame = _df_from_payload({
+            "dates": ["2026-01-01", "2026-01-02"],
+            "close": [10.0, 11.0],
+            "volume": [100.0],
+        })
+        self.assertTrue(frame["volume"].isna().all())
+
+
 class StorageTests(unittest.TestCase):
     def test_round_trip_creates_parent_directory(self):
         with tempfile.TemporaryDirectory() as root:
@@ -151,7 +172,6 @@ class AnalysisTests(unittest.TestCase):
     def test_period_return_rejects_invalid_window(self):
         import pandas as pd
         self.assertIsNone(period_return(pd.Series([1.0, 1.1]), 0))
-
 
 
 if __name__ == "__main__":

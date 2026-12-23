@@ -1,5 +1,21 @@
 ## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
 
+## [1.3.4] — Unreleased
+
+### Added
+
+- Optional PyO3/Rust provider-history normalization for chronological ordering, duplicate-date resolution (last provider row wins), and invalid-close filtering.
+- A pure-Python/pandas fallback so the app remains usable when the Rust extension is unavailable.
+
+### Improved
+
+- Keep provider history normalization consistent for stock cache payloads and CoinGecko chart data.
+
+### Fixed
+
+- Installed CLI entry point imports the runtime through the package-relative module, avoiding the legacy `StockCrypto` module/package name collision.
+- Treat mismatched volume arrays as missing volume data instead of failing history normalization.
+
 ## [1.3.2] — Unreleased
 
 ### Improved

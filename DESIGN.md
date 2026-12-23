@@ -14,7 +14,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 - Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range.
 - Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
 - Live data with no API keys: CoinGecko (crypto), yfinance/Yahoo Finance (stocks, indices, news, fundamentals), Stooq fallback, alternative.me Fear & Greed.
-- NumPy + pandas + SciPy for all analysis.
+- NumPy + pandas + SciPy for analysis; an optional PyO3 Rust extension handles provider-history sorting, duplicate-date resolution and invalid-close filtering, with a Python/pandas fallback.
 
 ## Non-goals
 
@@ -45,6 +45,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 - `stockcrypto/app.py` — application orchestration and the remaining interactive feature flows.
 - `stockcrypto/` — internal package, split by responsibility; package modules must not depend on terminal rendering unless they own presentation.
 - `stockcrypto/providers/` — provider HTTP and raw-payload normalization; provider adapters return normalized records rather than rendering terminal output.
+- `rust/` — optional PyO3 extension for deterministic history-array normalization; Python remains the fallback and public interface.
 - `stockcrypto/analysis.py` — calculation layer with no terminal UI dependencies.
 - `stockcrypto/state.py` — data migration and validation, with compatibility wrappers in the app module.
 - `stockcrypto/interface/` — reusable terminal UI components.
@@ -237,7 +238,7 @@ All HTTP via `requests` (15 s timeout, UA header). `_get_json` retries up to 3 a
 
 Fetch fails + cached copy exists → report with amber banner `OFFLINE — showing cached data from <time>`. Otherwise friendly error screen with `Retry` / `Back` / `Quit`. `--offline` flag forces cache.
 
-## Analysis (NumPy + pandas + SciPy)
+## Analysis (NumPy + pandas + SciPy, with optional Rust history normalization)
 
 DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 

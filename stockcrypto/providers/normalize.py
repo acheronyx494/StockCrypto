@@ -11,6 +11,43 @@ import pandas as pd
 from stockcrypto.timeutils import local_now_str
 from stockcrypto.utils import safe_float
 
+try:
+    from stockcrypto._rust import normalize_history as _rust_normalize_history
+except ImportError:  # The optional accelerator is absent on unsupported builds.
+    _rust_normalize_history = None
+
+RUST_ACCELERATION_AVAILABLE = _rust_normalize_history is not None
+
+
+def _history_frame(index, closes, volumes) -> pd.DataFrame:
+    """Build a clean, ordered history frame; use Rust when its extension is installed."""
+    idx = pd.DatetimeIndex(index, name="date")
+    close = pd.to_numeric(pd.Series(closes, dtype="float64"), errors="coerce")
+    volume = pd.to_numeric(pd.Series(volumes, dtype="float64"), errors="coerce")
+    if len(idx) != len(close):
+        raise ValueError("History dates and closing prices must have the same length.")
+    if len(volume) != len(close):
+        volume = pd.Series(np.full(len(close), np.nan), dtype="float64")
+
+    if _rust_normalize_history is not None:
+        dates_out, closes_out, volumes_out = _rust_normalize_history(
+            idx.asi8.tolist(),
+            close.to_numpy(dtype="float64").tolist(),
+            volume.to_numpy(dtype="float64").tolist(),
+        )
+        out_index = pd.to_datetime(dates_out)
+        return pd.DataFrame(
+            {"close": closes_out, "volume": volumes_out},
+            index=pd.DatetimeIndex(out_index, name="date"),
+        )
+
+    frame = pd.DataFrame(
+        {"close": close.to_numpy(), "volume": volume.to_numpy()},
+        index=idx,
+    )
+    frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+    return frame.dropna(subset=["close"])
+
 
 def _df_to_payload(df: pd.DataFrame) -> dict:
     return {
@@ -25,11 +62,7 @@ def _df_from_payload(payload: dict) -> pd.DataFrame:
     close = pd.to_numeric(pd.Series(payload.get("close") or [], dtype="float64"), errors="coerce")
     vol_raw = payload.get("volume") or []
     volume = pd.to_numeric(pd.Series(vol_raw, dtype="float64"), errors="coerce")
-    if len(volume) != len(close):
-        volume = pd.Series([np.nan] * len(close), dtype="float64")
-    df = pd.DataFrame({"close": close.values, "volume": volume.values}, index=pd.DatetimeIndex(dates, name="date"))
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    return df.dropna(subset=["close"])
+    return _history_frame(dates, close, volume)
 
 
 # ---- crypto -----------------------------------------------------------------
@@ -54,14 +87,9 @@ def _build_crypto_asset(cid: str, data: dict, stale_at: Optional[datetime] = Non
     vols = chart.get("total_volumes") or []
     if prices:
         idx = pd.to_datetime([p[0] for p in prices], unit="ms").normalize()
-        closes = pd.to_numeric(pd.Series([safe_float(p[1]) for p in prices], dtype="float64"), errors="coerce")
-        df = pd.DataFrame({"close": closes.values}, index=pd.DatetimeIndex(idx, name="date"))
-        if len(vols) == len(prices):
-            v = pd.to_numeric(pd.Series([safe_float(x[1]) for x in vols], dtype="float64"), errors="coerce")
-            df["volume"] = v.values
-        else:
-            df["volume"] = np.nan
-        df = df[~df.index.duplicated(keep="last")].sort_index().dropna(subset=["close"])
+        closes = [safe_float(p[1]) for p in prices]
+        volume_values = [safe_float(x[1]) for x in vols] if len(vols) == len(prices) else []
+        df = _history_frame(idx, closes, volume_values)
     else:
         df = pd.DataFrame({"close": pd.Series(dtype="float64"), "volume": pd.Series(dtype="float64")})
         df.index = pd.DatetimeIndex([], name="date")
