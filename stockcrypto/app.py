@@ -3977,7 +3977,7 @@ def render_live_frame(
 
 
 def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] = None, interval: float = 60.0) -> None:
-    interactive = sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
+    interactive = console.is_terminal and sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
     if OFFLINE:
         tick = _cached_live_tick(spec)
         if tick is None or tick.get("price") is None:
