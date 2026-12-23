@@ -22,6 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -42,7 +45,13 @@ jobs:
       - name: Install package metadata and entry points
         run: python -m pip install --no-deps .
 
+      - name: Verify installed Rust history processor
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "from stockcrypto.providers.normalize import RUST_ACCELERATION_AVAILABLE, _df_from_payload; assert RUST_ACCELERATION_AVAILABLE, 'Rust extension was not built'; frame = _df_from_payload({'dates': ['2026-01-02', '2026-01-01', '2026-01-02'], 'close': [2.0, 1.0, 3.0], 'volume': [20.0, 10.0, 30.0]}); assert frame['close'].tolist() == [1.0, 3.0]"
+
       - name: Verify installed entry points
+        working-directory: ${{ runner.temp }}
         run: |
           python -m stockcrypto --version
           StockCrypto --version
