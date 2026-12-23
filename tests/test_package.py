@@ -120,7 +120,7 @@ class HistoryNormalizationTests(unittest.TestCase):
         self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-04"])
         self.assertEqual(frame["close"].tolist(), [10.0, 12.0])
         self.assertEqual(frame["volume"].iloc[0], 100.0)
-        self.assertTrue(pd.isna(frame["volume"].iloc[1]))
+        self.assertTrue(frame["volume"].isna().iloc[1])
 
 
 class StorageTests(unittest.TestCase):
