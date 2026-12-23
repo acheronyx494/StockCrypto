@@ -142,8 +142,10 @@ class ProviderTests(unittest.TestCase):
     def test_server_error_retries_then_succeeds(self):
         failed = Mock(status_code=503, text="temporary outage", headers={})
         succeeded = Mock(status_code=200, text='{"ok": true}', headers={})
-        with patch("stockcrypto.providers.http.requests.get", side_effect=[failed, succeeded]) as request, \\
-             patch("stockcrypto.providers.http.time.sleep"):
+        with (
+            patch("stockcrypto.providers.http.requests.get", side_effect=[failed, succeeded]) as request,
+            patch("stockcrypto.providers.http.time.sleep"),
+        ):
             self.assertEqual(get_json("https://example.invalid"), {"ok": True})
         self.assertEqual(request.call_count, 2)
 
@@ -201,10 +203,12 @@ class CryptoFetchPerformanceTests(unittest.TestCase):
                 },
             }
 
-        with patch("stockcrypto.app._read_cache", return_value=None), \\
-             patch("stockcrypto.app._write_cache"), \\
-             patch("stockcrypto.app._get_json", side_effect=fake_get_json), \\
-             patch("stockcrypto.app._crypto_news", return_value=[]):
+        with (
+            patch("stockcrypto.app._read_cache", return_value=None),
+            patch("stockcrypto.app._write_cache"),
+            patch("stockcrypto.app._get_json", side_effect=fake_get_json),
+            patch("stockcrypto.app._crypto_news", return_value=[]),
+        ):
             asset = StockCrypto.fetch_crypto("bitcoin")
 
         self.assertEqual(len(calls), 2)
