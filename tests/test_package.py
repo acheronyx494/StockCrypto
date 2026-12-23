@@ -39,7 +39,7 @@ class LiveTickerTests(unittest.TestCase):
         payload = {"chart": {"result": [{
             "timestamp": [100, 200, 300],
             "indicators": {"quote": [{"close": [20.0, None, 21.5]}]},
-        }]}
+        }]}}
         with patch("stockcrypto.app._get_json", return_value=payload):
             self.assertEqual(
                 StockCrypto.fetch_live_history_points({"kind": "stock", "id": "AAPL"}),
