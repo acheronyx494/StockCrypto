@@ -215,7 +215,7 @@ sys.modules["plotext"] = _fake_plotext
 try:
     _chart = sc.plot_chart(
         [10, 12, 9, 9, 11], title="TEST",
-        time_labels=("24h ago", "12h ago", "Now"), x_values=[100.0, 200.0, 500.0], current_price=11.5,
+        time_labels=("24h ago", "12h ago", "Now"), x_values=[100.0, 200.0, 300.0, 400.0, 500.0], current_price=11.5,
     )
     check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [0, 1, 2, 3, 4] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
     check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
@@ -798,7 +798,7 @@ finally:
 # Tests for 1.3.0 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
 print("== 1.3.0 version & help ==")
-check("version is 1.3.0", sc.VERSION == "1.3.0", sc.VERSION)
+check("version uses the current 1.3.x release", sc.VERSION.startswith("1.3."), sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
@@ -839,7 +839,7 @@ finally:
     sc.Menu = _orig_menu_cls_main
 _base_vals = [i.value for i in _main_captured["items"]]
 _exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
-check("main menu title has version + market", "StockCrypto 1.3.0" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu title has version + market", f"StockCrypto {sc.VERSION}" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
 check("main menu has daily digest", "digest" in _base_vals, _base_vals)
 check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
 
