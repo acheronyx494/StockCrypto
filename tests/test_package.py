@@ -125,7 +125,7 @@ class StorageTests(unittest.TestCase):
             target = Path(root) / "broken.json"
             target.write_text("{not json", encoding="utf-8")
             default = {"safe": True}
-            self.assertIs(load_json(target, {}), default)
+            self.assertIs(load_json(target, default), default)
 
     def test_missing_file_returns_default(self):
         with tempfile.TemporaryDirectory() as root:
