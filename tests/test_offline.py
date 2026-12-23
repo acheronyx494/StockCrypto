@@ -354,7 +354,7 @@ finally:
     sc.fetch_live_history_points = _orig_fetch_live_history_points
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
-check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
+check("live ticker snapshot wording", "Fetched" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
 check("live ticker includes price history chart", "PRICE HISTORY" in lt and "HIGH" in lt and "LOW" in lt and "NOW" in lt and "Today" in lt, lt[-500:])
 check("interval label", sc._interval_label(60) == "every minute" and sc._interval_label(30) == "every 30s" and sc._interval_label(120) == "every 2 min")
 check("cli interval default 60", sc.build_parser().parse_args(["--live", "AAPL"]).interval == 60.0)
@@ -797,7 +797,7 @@ finally:
 # ---------------------------------------------------------------------------
 # Tests for 1.3.0 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
-print("== 1.3.0 version & help ==")
+print("== version & help ==")
 check("version uses the current 1.3.x release", sc.VERSION.startswith("1.3."), sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
