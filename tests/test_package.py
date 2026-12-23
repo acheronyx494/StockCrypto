@@ -154,5 +154,38 @@ class AnalysisTests(unittest.TestCase):
 
 
 
+class CryptoFetchPerformanceTests(unittest.TestCase):
+    def test_crypto_metadata_and_history_fetch_concurrently(self):
+        import threading
+
+        barrier = threading.Barrier(2)
+        calls = []
+
+        def fake_get_json(url, params=None, timeout=15):
+            calls.append(url)
+            # This barrier would time out if fetch_crypto made the requests serially.
+            barrier.wait(timeout=2)
+            if url.endswith("/market_chart"):
+                return {"prices": [[1000, 10.0], [2000, 11.0]], "total_volumes": []}
+            return {
+                "name": "Bitcoin",
+                "symbol": "btc",
+                "market_data": {
+                    "current_price": {"usd": 11.0},
+                    "price_change_percentage_24h": 10.0,
+                },
+            }
+
+        with patch("stockcrypto.app._read_cache", return_value=None), \\
+             patch("stockcrypto.app._write_cache"), \\
+             patch("stockcrypto.app._get_json", side_effect=fake_get_json), \\
+             patch("stockcrypto.app._crypto_news", return_value=[]):
+            asset = StockCrypto.fetch_crypto("bitcoin")
+
+        self.assertEqual(len(calls), 2)
+        self.assertAlmostEqual(asset["price"], 11.0)
+        self.assertEqual(asset["name"], "Bitcoin")
+
+
 if __name__ == "__main__":
     unittest.main()
