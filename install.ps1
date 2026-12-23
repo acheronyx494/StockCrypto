@@ -61,6 +61,13 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+Write-Host "Building the optional Rust history processor (Python fallback remains available) ..."
+& $venvPython -m pip install --quiet --no-deps -e .
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "The package install failed. Check the build output above and try again." -ForegroundColor Red
+    exit 1
+}
+
 Write-Host "Checking the install ..."
 & $venvPython -c "import numpy, pandas, scipy, rich, plotext, yfinance, requests" *> $null
 if ($LASTEXITCODE -ne 0) {
@@ -68,6 +75,8 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "Try deleting the .venv folder and running install.ps1 again."
     exit 1
 }
+$rustStatus = & $venvPython -c "from stockcrypto.providers.normalize import RUST_ACCELERATION_AVAILABLE; print('enabled' if RUST_ACCELERATION_AVAILABLE else 'Python fallback')"
+Write-Host "History processor: $rustStatus"
 $version = & $venvPython -X utf8 $App --version
 if ($LASTEXITCODE -ne 0 -or -not $version) {
     Write-Host "StockCrypto couldn't start after installing. Check the error above." -ForegroundColor Red
