@@ -6,14 +6,10 @@ from typing import Optional
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Delegate to the package runtime through the legacy compatibility import.
+    """Start the application through its package module."""
+    from .app import main as app_main
 
-    The import is intentionally lazy: it avoids importing the legacy module
-    when tooling only needs package metadata or package-level utilities.
-    """
-    from StockCrypto import main as legacy_main
-
-    return legacy_main(argv)
+    return app_main(argv)
 
 
 if __name__ == "__main__":
