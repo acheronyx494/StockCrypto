@@ -1040,8 +1040,12 @@ def fetch_live_history_points(spec: dict, limit: int = 1500) -> list[tuple[float
 
 def fetch_live_history(spec: dict, limit: int = 120) -> list[float]:
     """Compatibility helper returning just the prices from recent history."""
-    max_points = max(2, min(2000, int(limit)))
-    return [price for _, price in fetch_live_history_points(spec, limit=max_points)][-max_points:]
+    try:
+        max_points = max(2, min(2000, int(limit)))
+        return [price for _, price in fetch_live_history_points(spec, limit=max_points)][-max_points:]
+    except Exception:
+        # Preserve the best-effort contract even when callers pass a bad limit.
+        return []
 
 def fetch_live(spec: dict) -> dict:
     """One fresh price tick for the live ticker. Returns price, change_pct, day_high/low."""
