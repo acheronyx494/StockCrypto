@@ -17,13 +17,14 @@ fn normalize_history(
     let mut rows: Vec<(i64, usize, f64, f64)> = Vec::with_capacity(closes.len());
 
     for (position, (date, close)) in dates.into_iter().zip(closes.into_iter()).enumerate() {
-        if !close.is_finite() {
+        // Stock and spot-crypto prices must be positive.
+        if !close.is_finite() || close <= 0.0 {
             continue;
         }
 
         let volume = if has_aligned_volumes {
             let value = volumes[position];
-            if value.is_finite() { value } else { f64::NAN }
+            if value.is_finite() && value >= 0.0 { value } else { f64::NAN }
         } else {
             f64::NAN
         };
