@@ -111,6 +111,17 @@ class HistoryNormalizationTests(unittest.TestCase):
         })
         self.assertTrue(frame["volume"].isna().all())
 
+    def test_nonpositive_closes_are_removed_and_invalid_volumes_become_missing(self):
+        frame = _df_from_payload({
+            "dates": ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"],
+            "close": [10.0, 0.0, -1.0, 12.0],
+            "volume": [100.0, 200.0, 300.0, -5.0],
+        })
+        self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-04"])
+        self.assertEqual(frame["close"].tolist(), [10.0, 12.0])
+        self.assertEqual(frame["volume"].iloc[0], 100.0)
+        self.assertTrue(pd.isna(frame["volume"].iloc[1]))
+
 
 class StorageTests(unittest.TestCase):
     def test_round_trip_creates_parent_directory(self):
