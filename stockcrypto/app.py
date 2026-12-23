@@ -272,17 +272,25 @@ def fetch_crypto(cid: str, force: bool = False) -> dict:
     if not force and cached is not None and _cache_age(cached) < CACHE_TTL:
         return _build_crypto_asset(cid, cached["data"], None)
     try:
-        coin = _get_json(
-            f"{CG_BASE}/coins/{cid}",
-            {
-                "localization": "false", "tickers": "false", "community_data": "false",
-                "developer_data": "false", "sparkline": "false",
-            },
-        )
-        chart = _get_json(
-            f"{CG_BASE}/coins/{cid}/market_chart",
-            {"vs_currency": "usd", "days": "365", "interval": "daily"},
-        )
+        # Coin metadata and its historical chart are independent requests.
+        # Fetch them together so the report waits for the slower request only,
+        # rather than paying both network round trips sequentially.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            coin_future = pool.submit(
+                _get_json,
+                f"{CG_BASE}/coins/{cid}",
+                {
+                    "localization": "false", "tickers": "false", "community_data": "false",
+                    "developer_data": "false", "sparkline": "false",
+                },
+            )
+            chart_future = pool.submit(
+                _get_json,
+                f"{CG_BASE}/coins/{cid}/market_chart",
+                {"vs_currency": "usd", "days": "365", "interval": "daily"},
+            )
+            coin = coin_future.result()
+            chart = chart_future.result()
         coin_name = coin.get("name") or cid.title()
         coin_symbol = (coin.get("symbol") or cid).upper()
         data = {"coin": coin, "chart": chart, "news": _crypto_news(coin_name, coin_symbol)}
