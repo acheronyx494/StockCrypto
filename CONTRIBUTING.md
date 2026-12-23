@@ -20,7 +20,7 @@ accelerates provider-history normalization without becoming a runtime requiremen
 
 ```sh
 python -m venv .venv
-# Windows: .venv\Scripts\activate
+# Windows: .venv\\Scripts\\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 ```
@@ -63,6 +63,22 @@ has actually completed validation.
 5. If it adds a `data.json` field, default missing fields silently and back up only
    when malformed values require cleanup.
 6. Update `CHANGELOG.md` and run the full offline suite before opening a PR.
+
+## Submitting Contributions
+
+Contributions must be submitted through GitHub Pull Requests.
+
+1. Fork the repository and create a branch for your changes.
+2. Make your changes and run the relevant tests.
+3. Open a Pull Request against `main`.
+4. Explain what changed and include the tests you ran and their results.
+
+Please do not email or direct-message the maintainer to request permission to
+contribute, pitch proposed changes, or arrange contribution work. If you have code
+to contribute, submit a Pull Request directly.
+
+All Pull Requests are subject to review and may be accepted, modified, or rejected.
+Submitting a Pull Request does not guarantee that a change will be merged.
 
 ## Reporting bugs
 
