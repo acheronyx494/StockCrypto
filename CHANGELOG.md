@@ -1,5 +1,17 @@
 ## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
 
+## [1.3.3] — Unreleased
+
+### Improved
+
+- Fetch independent CoinGecko metadata and one-year price-history requests concurrently to reduce serial waiting during crypto reports.
+
+### Reliability and tests
+
+- Add regression coverage for concurrent provider requests, transient HTTP 5xx retries, malformed JSON, and oversized responses.
+
+
+
 ## [1.3.2] — Unreleased
 
 ### Improved
