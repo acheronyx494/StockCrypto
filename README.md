@@ -58,6 +58,7 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Faster, sturdier fetching** — watchlist/portfolio stock quotes and Compare
   lookups run in parallel, and HTTP requests retry up to 3 times with
   exponential backoff (honouring `Retry-After` on 429s).
+- **Rust-assisted history processing** — an optional native Rust extension sorts provider history, resolves duplicate dates consistently, and filters invalid closes. The normal Python/pandas fallback remains available when the extension is not built.
 - **Currency conversion** — non-USD stocks show a rough `≈ $… USD` line (and
   `price_usd` in JSON) using a cached daily Yahoo Finance FX rate; pence (GBp)
   is handled as 1/100 of GBP.
