@@ -198,11 +198,11 @@ check("report ends with disclaimer", txt.strip().splitlines()[-1] == "Not financ
 
 print("== directional chart colours ==")
 _plot_calls = []
-_scatter_calls, _x_ticks, _y_limits = [], [], []
+_x_ticks, _y_limits = [], []
 _fake_plotext = types.SimpleNamespace(
     clf=lambda: None,
     plot=lambda xs, ys, **kwargs: _plot_calls.append((list(xs), list(ys), dict(kwargs))),
-    scatter=lambda xs, ys, **kwargs: _scatter_calls.append((list(xs), list(ys), dict(kwargs))),
+
     xticks=lambda ticks, labels: _x_ticks.append((list(ticks), list(labels))),
     ylim=lambda low, high: _y_limits.append((low, high)),
     title=lambda value: None,
@@ -219,7 +219,7 @@ try:
     )
     check("chart draws one continuous series", len(_plot_calls) == 1 and _plot_calls[0][0] == [100.0, 200.0, 300.0, 400.0, 500.0] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
     check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
-    check("chart keeps braille line and current-price marker", _plot_calls[0][2].get("marker") == "braille" and _scatter_calls == [([500.0], [11.5], {"color": "yellow", "marker": "●"})], _scatter_calls)
+    check("chart keeps braille line and overlays current-price marker on same axes", _plot_calls[0][2].get("marker") == "braille" and len(_plot_calls) == 2 and _plot_calls[1] == ([500.0], [11.5], {"color": "yellow", "marker": "●"}), _plot_calls)
     check("chart has timestamp-aligned time-axis labels", _x_ticks == [([100.0, 300.0, 500.0], ["24h ago", "12h ago", "Now"])], _x_ticks)
     check("chart uses padded local price range", len(_y_limits) == 1 and _y_limits[0][0] < 9 and _y_limits[0][1] > 12, _y_limits)
     check("chart output generated", _chart == "fake-chart")

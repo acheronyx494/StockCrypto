@@ -1779,7 +1779,7 @@ def plot_chart(
             left, right = xs[0], xs[-1]
             plt.xticks([left, (left + right) / 2, right], list(time_labels))
         if marker_price is not None:
-            plt.scatter([xs[-1]], [marker_price], color="yellow", marker="●")
+            plt.plot([xs[-1]], [marker_price], color="yellow", marker="●")
         low = min(min(vals), marker_price) if marker_price is not None else min(vals)
         high = max(max(vals), marker_price) if marker_price is not None else max(vals)
         spread = high - low
@@ -3945,7 +3945,7 @@ def render_live_frame(
         range_line.append(fmt_price(chart_current), style="bold yellow")
         chart = plot_chart(
             chart_values,
-            width=max(30, min(console.width - 18, 60)),
+            width=max(30, min(console.width - 34, 42)),
             height=8,
             title=chart_title,
             time_labels=("24h ago", "12h ago", "Now") if is_crypto else ("Today", "Midday", "Now"),
@@ -3956,7 +3956,7 @@ def render_live_frame(
             console.print()
             console.print(Text("  PRICE HISTORY", style="bold"))
             console.print(range_line)
-            console.print(chart, markup=False, highlight=False)
+            console.print(chart, markup=False, highlight=False, soft_wrap=True)
     if tick.get("stale"):
         console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))
     if error:
