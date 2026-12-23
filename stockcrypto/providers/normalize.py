@@ -29,6 +29,13 @@ def _history_frame(index, closes, volumes) -> pd.DataFrame:
     if len(volume) != len(close):
         volume = pd.Series(np.full(len(close), np.nan), dtype="float64")
 
+    # Stock and spot-crypto prices must be positive. Invalid volume values
+    # should not contaminate volume-based analysis.
+    close_values = close.to_numpy(dtype="float64")
+    volume_values = volume.to_numpy(dtype="float64")
+    close = close.where(np.isfinite(close_values) & (close_values > 0))
+    volume = volume.where(np.isfinite(volume_values) & (volume_values >= 0))
+
     if _rust_normalize_history is not None:
         dates_out, closes_out, volumes_out = _rust_normalize_history(
             idx.asi8.tolist(),
