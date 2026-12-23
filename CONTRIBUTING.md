@@ -1,22 +1,20 @@
 # Contributing to StockCrypto
 
-Thanks for wanting to help! StockCrypto is intentionally a **single-file, terminal-only
-Python app** — `StockCrypto.py` holds the menus, data layer, analysis and rendering, and
-the small launchers/installers just start it. Please keep it that way.
+StockCrypto is a terminal-first Python application organized as a package. The
+Python implementation is always the source of truth; the optional Rust extension
+accelerates provider-history normalization without becoming a runtime requirement.
 
 ## Ground rules
 
-- **One script.** Put app code in `StockCrypto.py`; don't split it into a package.
-- **Terminal only.** No browser, GUI toolkit, web server or auto-opening files. Saved
-  reports are plain files in `reports\`.
-- **No API keys.** Live data must keep working with anonymous endpoints.
-- **Plain English.** Every number gets a short explanation, and every report/view ends
-  with `Not financial advice - prices can be delayed or wrong.`
-- **No new languages or build steps.** Python plus the existing Shell/PowerShell/Batchfile
-  launchers only. No Rust/Go/Node helpers, no bundlers.
-- **Keep the pins.** In particular `plotext==5.3.2` (6.x breaks the charts).
-- **Menus match the Ollama-style picker**: inline drawing, `▸` cursor bar, grey
-  descriptions, `More...` expansion, numbered fallback when stdin is not a TTY.
+- Keep the terminal-only experience and existing CLI behavior.
+- Keep live data working without API keys.
+- Keep the Python implementation functional on every supported platform, even when
+  the Rust extension is not available.
+- Rust is limited to isolated data-processing work behind a Python fallback. Do not
+  make a Rust compiler a requirement for using StockCrypto.
+- Keep dependency pins, especially `plotext==5.3.2` (6.x breaks the charts).
+- Preserve the Ollama-style picker: inline drawing, `▸` cursor bar, grey descriptions,
+  `More...` expansion, and numbered fallback when stdin is not a TTY.
 
 ## Getting set up
 
@@ -27,61 +25,55 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+A Rust toolchain is optional for local development. If installed, the package build
+will compile the PyO3 extension; otherwise the Python fallback is used.
+
 Run the app:
 
 ```sh
-python StockCrypto.py            # interactive menu
-python StockCrypto.py AAPL       # one report
-python StockCrypto.py --help     # all flags
+python -m stockcrypto            # interactive menu
+python -m stockcrypto AAPL       # one report
+python -m stockcrypto --help     # all flags
 ```
 
 ## Running the tests
 
-The test suite is fully offline (no network) and safe to run against your real
-`data.json` — it backs the file up and restores it, and new feature tests use temporary
-files.
+The offline tests do not contact market-data providers.
 
 ```sh
-python -X utf8 -m py_compile StockCrypto.py tests/test_offline.py
+python -m compileall -q stockcrypto StockCrypto.py tests
 python -X utf8 tests/test_offline.py
+python -m unittest discover -s tests -p 'test_package.py' -v
 ```
 
-You should see `ALL OFFLINE TESTS PASSED` at the end. CI runs the same commands on
-Windows, macOS and Linux.
+CI also builds and smoke-tests the optional Rust extension on Windows, macOS, and
+Linux. The release workflow must not claim macOS compatibility until that platform
+has actually completed validation.
 
 ## Adding a feature
 
-1. Add or extend tests in `tests/test_offline.py` first (monkeypatch the network
-   helpers — never hit the network in tests).
-2. Implement the feature in `StockCrypto.py`. Use the existing helpers:
-   `_get_json` / `_cached_call` for HTTP + cache, `load_data` / `save_data` for
-   `data.json`, `spinner` / `Menu` / `Panel` for UI, `DISCLAIMER` for the footer.
-3. If it adds a CLI flag, wire it into `build_parser()`, `main()` and `_run_json()`,
-   and document it in `--help`, `README.md` and `DESIGN.md`.
-4. If it adds a `data.json` field, make sure missing fields default silently and only
-   malformed values trigger a `data.json.bak` backup.
-5. Update `CHANGELOG.md` under an `Unreleased` heading.
-6. Run the compile step and full offline suite before opening a PR.
+1. Add or extend offline tests first; mock network helpers rather than making live
+   provider requests in tests.
+2. Keep provider parsing and normalization in `stockcrypto/providers/`, analysis
+   in `stockcrypto/analysis.py`, and UI orchestration in `stockcrypto/app.py`.
+3. Keep Rust functions small, deterministic, and isolated behind a Python wrapper.
+   Validate input lengths and non-finite values, and keep a tested Python fallback.
+4. If a feature adds a CLI flag, wire it into the parser, runtime, JSON output, help,
+   README, and DESIGN documentation.
+5. If it adds a `data.json` field, default missing fields silently and back up only
+   when malformed values require cleanup.
+6. Update `CHANGELOG.md` and run the full offline suite before opening a PR.
 
 ## Reporting bugs
 
-Open an issue with:
-
-- What you ran (command or menu path)
-- What you expected and what happened instead
-- Your OS, Python version and terminal (Windows Terminal, iTerm2, GNOME Terminal, …)
-
-Never paste API tokens or anything private. StockCrypto uses no keys, so there's
-nothing secret to redact from its config.
+Include the command or menu path, expected result, actual result, operating system,
+Python version, and terminal. Never include private account data.
 
 ## Style
 
-- Standard library + the pinned dependencies in `requirements.txt` only.
-- Keep functions small and named in plain English; comments explain *why*, not *what*.
-- Match the surrounding formatting (4-space indent, double quotes, type hints on new
-  helpers where they help).
-- Don't add emoji-heavy output; the terminal style is restrained and colour-coded
-  (green up, red down, neutral grey).
+- Match surrounding formatting (4-space indentation, double quotes, useful type hints).
+- Keep functions small; comments should explain why rather than restate the code.
+- Keep terminal output restrained and colour-coded (green up, red down, neutral grey).
 
 ## License
 
