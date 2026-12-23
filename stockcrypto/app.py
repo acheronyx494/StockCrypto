@@ -999,6 +999,54 @@ def _cached_live_tick(spec: dict) -> Optional[dict]:
     }
 
 
+def fetch_live_history_points(spec: dict, limit: int = 1500) -> list[tuple[float, float]]:
+    """Fetch recent (Unix timestamp, price) points for the live ticker."""
+    try:
+        max_points = max(2, min(2000, int(limit)))
+        if spec.get("kind") == "crypto":
+            payload = _get_json(
+                f"{CG_BASE}/coins/{spec['id']}/market_chart",
+                {"vs_currency": "usd", "days": "1", "interval": "hourly"},
+            )
+            rows = payload.get("prices") if isinstance(payload, dict) else []
+            raw_points = [
+                (safe_float(row[0]), safe_float(row[1]))
+                for row in (rows or [])
+                if isinstance(row, (list, tuple)) and len(row) > 1
+            ]
+            points = [(stamp / 1000.0, price) for stamp, price in raw_points if stamp is not None]
+        elif spec.get("kind") == "stock":
+            ticker = requests.utils.quote(str(spec["id"]), safe="=-.")
+            payload = _get_json(
+                YAHOO_CHART.format(ticker=ticker),
+                {"range": "1d", "interval": "5m", "events": "div,splits"},
+            )
+            result = ((payload.get("chart") or {}).get("result") or [None])[0] or {}
+            timestamps = result.get("timestamp") or []
+            quotes = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
+            closes = quotes.get("close") or []
+            points = [(safe_float(stamp), safe_float(price)) for stamp, price in zip(timestamps, closes)]
+        else:
+            return []
+        return [
+            (stamp, price) for stamp, price in points
+            if stamp is not None and price is not None
+            and math.isfinite(stamp) and math.isfinite(price) and stamp > 0 and price > 0
+        ][-max_points:]
+    except Exception:
+        # Keep the live quote usable if the optional history endpoint fails.
+        return []
+
+
+def fetch_live_history(spec: dict, limit: int = 120) -> list[float]:
+    """Compatibility helper returning just the prices from recent history."""
+    try:
+        max_points = max(2, min(2000, int(limit)))
+        return [price for _, price in fetch_live_history_points(spec, limit=max_points)][-max_points:]
+    except Exception:
+        # Preserve the best-effort contract even when callers pass a bad limit.
+        return []
+
 def fetch_live(spec: dict) -> dict:
     """One fresh price tick for the live ticker. Returns price, change_pct, day_high/low."""
     if OFFLINE:
@@ -1699,25 +1747,46 @@ def range_bar(price: Optional[float], low: Optional[float], high: Optional[float
     return "─" * idx + "●" + "─" * (width - 1 - idx)
 
 
-def plot_chart(closes: Iterable[float], width: int = 62, height: int = 11, title: str = "") -> str:
-    """Draw each price move as a green, red, or neutral braille segment."""
+def plot_chart(
+    closes: Iterable[float],
+    width: int = 62,
+    height: int = 11,
+    title: str = "",
+    *,
+    time_labels: Optional[tuple[str, str, str]] = None,
+    x_values: Optional[Iterable[float]] = None,
+    current_price: Optional[float] = None,
+) -> str:
+    """Draw a continuous price line, optionally with live-ticker axes and marker."""
     try:
         import plotext as plt
     except Exception:
         return ""
     try:
         vals = [float(v) for v in closes]
-        if len(vals) < 2:
+        if len(vals) < 2 or not all(math.isfinite(v) and v > 0 for v in vals):
             return ""
+        marker_price = safe_float(current_price)
+        if marker_price is not None and (not math.isfinite(marker_price) or marker_price <= 0):
+            marker_price = None
         plt.clf()
-        xs = list(range(len(vals)))
-        # Plot each adjacent pair independently so a reversal changes colour
-        # exactly at the turning point instead of colouring the whole series
-        # from its first-to-last return.
-        for i in range(1, len(vals)):
-            previous, current = vals[i - 1], vals[i]
-            segment_color = "green" if current > previous else "red" if current < previous else "white"
-            plt.plot(xs[i - 1:i + 1], vals[i - 1:i + 1], color=segment_color, marker="braille")
+        direction = "green" if vals[-1] > vals[0] else "red" if vals[-1] < vals[0] else "white"
+        xs = [float(value) for value in x_values] if x_values is not None else list(range(len(vals)))
+        if len(xs) != len(vals) or not all(math.isfinite(value) for value in xs):
+            xs = list(range(len(vals)))
+        plt.plot(xs, vals, color=direction, marker="braille")
+        if time_labels:
+            left, right = xs[0], xs[-1]
+            plt.xticks([left, (left + right) / 2, right], list(time_labels))
+        if marker_price is not None:
+            plt.plot([xs[-1]], [marker_price], color="yellow", marker="●")
+        low = min(min(vals), marker_price) if marker_price is not None else min(vals)
+        high = max(max(vals), marker_price) if marker_price is not None else max(vals)
+        spread = high - low
+        # Scale to the observed move, not a broad zero-based range. A small
+        # absolute floor keeps flat/near-flat series from collapsing to one row.
+        padding = max(spread * 0.12, max(abs(low), abs(high)) * 0.0005, 0.01)
+        plt.ylim(max(0.0, low - padding), high + padding)
         plt.title(title)
         plt.plotsize(max(30, width), height)
         plt.theme("dark")
@@ -3820,6 +3889,8 @@ def render_live_frame(
     error: Optional[str] = None,
     interactive: bool = True,
     interval: float = 60.0,
+    history: Optional[list[float]] = None,
+    history_points: Optional[list[tuple[float, float]]] = None,
 ) -> None:
     price = safe_float(tick.get("price"))
     chg = safe_float(tick.get("change_pct"))
@@ -3853,6 +3924,39 @@ def render_live_frame(
         row.append(" ")
         row.append(fmt_price(hi), style="dim")
         console.print(row)
+    points = (history_points or [])[-2000:]
+    if spec.get("kind") == "crypto" and points:
+        # Keep the crypto axis genuinely rolling over 24 hours even after
+        # many minute-by-minute quote refreshes.
+        cutoff = time.time() - 24 * 60 * 60
+        points = [(stamp, value) for stamp, value in points if stamp >= cutoff]
+    chart_values = [value for _, value in points] if points else (history or [])[-120:]
+    if len(chart_values) >= 2:
+        is_crypto = spec.get("kind") == "crypto"
+        chart_title = "Recent price history · " + ("hourly · 24h" if is_crypto else "5-minute · today")
+        chart_current = price if price is not None and math.isfinite(price) and price > 0 else chart_values[-1]
+        period_high = max(max(chart_values), chart_current)
+        period_low = min(min(chart_values), chart_current)
+        range_line = Text("  HIGH ", style="dim")
+        range_line.append(fmt_price(period_high), style="bold green")
+        range_line.append("    LOW ", style="dim")
+        range_line.append(fmt_price(period_low), style="bold red")
+        range_line.append("    NOW ", style="dim")
+        range_line.append(fmt_price(chart_current), style="bold yellow")
+        chart = plot_chart(
+            chart_values,
+            width=max(30, min(console.width - 34, 42)),
+            height=8,
+            title=chart_title,
+            time_labels=("24h ago", "12h ago", "Now") if is_crypto else ("Today", "Midday", "Now"),
+            x_values=[stamp for stamp, _ in points] if len(points) >= 2 else None,
+            current_price=chart_current,
+        )
+        if chart:
+            console.print()
+            console.print(Text("  PRICE HISTORY", style="bold"))
+            console.print(range_line)
+            console.print(chart, markup=False, highlight=False, soft_wrap=True)
     if tick.get("stale"):
         console.print(Text(f"  OFFLINE — saved price from {tick.get('stale_at') or 'earlier'}", style="bold yellow"))
     if error:
@@ -3873,7 +3977,7 @@ def render_live_frame(
 
 
 def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] = None, interval: float = 60.0) -> None:
-    interactive = sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
+    interactive = console.is_terminal and sys.stdin.isatty() and sys.stdout.isatty() and max_ticks is None
     if OFFLINE:
         tick = _cached_live_tick(spec)
         if tick is None or tick.get("price") is None:
@@ -3886,6 +3990,7 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
             return
         render_live_frame(spec, tick, 0.0, console, interactive=False, interval=interval)
         return
+    history_points = fetch_live_history_points(spec)
     if not interactive:
         ticks = max_ticks or 1
         for i in range(ticks):
@@ -3896,7 +4001,14 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     Panel(Text(str(exc)), title="Live ticker", title_align="left", border_style="red", box=box.ROUNDED)
                 )
                 return
-            render_live_frame(spec, tick, i * interval, console, interactive=False, interval=interval)
+            price = safe_float(tick.get("price"))
+            if price is not None and math.isfinite(price) and price > 0:
+                history_points.append((time.time(), price))
+                history_points = history_points[-2000:]
+            render_live_frame(
+                spec, tick, i * interval, console,
+                interactive=False, interval=interval, history_points=history_points,
+            )
             if i + 1 < ticks and interval > 0:
                 time.sleep(interval)
         return
@@ -3954,6 +4066,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                 if worker is not None and state["done"]:
                     if state["tick"] is not None:
                         last = state["tick"]
+                        price = safe_float(last.get("price"))
+                        if price is not None and math.isfinite(price) and price > 0:
+                            history_points.append((time.time(), price))
+                            history_points = history_points[-2000:]
                         last_err = None
                     else:
                         last_err = state["err"]
@@ -3961,7 +4077,10 @@ def flow_live_ticker(spec: dict, console: Console, *, max_ticks: Optional[int] =
                     worker = None
                     next_fetch = time.time() + max(0.2, interval)
                 if last is not None:
-                    render_live_frame(spec, last, time.time() - start, console, error=last_err, interval=interval)
+                    render_live_frame(
+                        spec, last, time.time() - start, console,
+                        error=last_err, interval=interval, history_points=history_points,
+                    )
                 else:
                     console.clear()
                     console.print()

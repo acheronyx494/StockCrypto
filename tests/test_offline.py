@@ -198,9 +198,13 @@ check("report ends with disclaimer", txt.strip().splitlines()[-1] == "Not financ
 
 print("== directional chart colours ==")
 _plot_calls = []
+_x_ticks, _y_limits = [], []
 _fake_plotext = types.SimpleNamespace(
     clf=lambda: None,
     plot=lambda xs, ys, **kwargs: _plot_calls.append((list(xs), list(ys), dict(kwargs))),
+
+    xticks=lambda ticks, labels: _x_ticks.append((list(ticks), list(labels))),
+    ylim=lambda low, high: _y_limits.append((low, high)),
     title=lambda value: None,
     plotsize=lambda width, height: None,
     theme=lambda value: None,
@@ -209,10 +213,16 @@ _fake_plotext = types.SimpleNamespace(
 _orig_plotext = sys.modules.get("plotext")
 sys.modules["plotext"] = _fake_plotext
 try:
-    _chart = sc.plot_chart([10, 12, 9, 9, 11], title="TEST")
-    check("chart plots each adjacent move separately", len(_plot_calls) == 4, _plot_calls)
-    check("chart colours rises green, falls red, flats neutral", [p[2].get("color") for p in _plot_calls] == ["green", "red", "white", "green"], _plot_calls)
-    check("chart retains braille markers", all(p[2].get("marker") == "braille" for p in _plot_calls) and _chart == "fake-chart")
+    _chart = sc.plot_chart(
+        [10, 12, 9, 9, 11], title="TEST",
+        time_labels=("24h ago", "12h ago", "Now"), x_values=[100.0, 200.0, 300.0, 400.0, 500.0], current_price=11.5,
+    )
+    check("chart draws one continuous series plus one marker", len(_plot_calls) == 2 and _plot_calls[0][0] == [100.0, 200.0, 300.0, 400.0, 500.0] and _plot_calls[0][1] == [10, 12, 9, 9, 11], _plot_calls)
+    check("chart colours overall direction", _plot_calls[0][2].get("color") == "green", _plot_calls)
+    check("chart keeps braille line and overlays current-price marker on same axes", _plot_calls[0][2].get("marker") == "braille" and len(_plot_calls) == 2 and _plot_calls[1] == ([500.0], [11.5], {"color": "yellow", "marker": "●"}), _plot_calls)
+    check("chart has timestamp-aligned time-axis labels", _x_ticks == [([100.0, 300.0, 500.0], ["24h ago", "12h ago", "Now"])], _x_ticks)
+    check("chart uses padded local price range", len(_y_limits) == 1 and _y_limits[0][0] < 9 and _y_limits[0][1] > 12, _y_limits)
+    check("chart output generated", _chart == "fake-chart")
 finally:
     if _orig_plotext is None:
         sys.modules.pop("plotext", None)
@@ -332,16 +342,20 @@ check("resolve brk.b", sc.resolve_direct("brk.b")["id"] == "BRK-B", sc.resolve_d
 
 print("== live ticker non-interactive ==")
 _orig_fetch_live = sc.fetch_live
+_orig_fetch_live_history_points = sc.fetch_live_history_points
 sc.fetch_live = lambda spec: {"price": 123.45, "change_pct": 0.0234, "day_high": 125.0, "day_low": 119.0}
+sc.fetch_live_history_points = lambda spec: [(1000.0, 120.0), (2000.0, 121.0), (3000.0, 122.0)]
 buf6 = io.StringIO()
 con6 = Console(file=buf6, width=100, force_terminal=False, color_system=None, legacy_windows=False, highlight=False, soft_wrap=False)
 try:
     sc.flow_live_ticker({"kind": "stock", "id": "TEST", "name": "Test Corp", "symbol": "TEST"}, con6)
 finally:
     sc.fetch_live = _orig_fetch_live
+    sc.fetch_live_history_points = _orig_fetch_live_history_points
 lt = buf6.getvalue()
 check("live ticker renders", "Test Corp (TEST)" in lt and "$123.45" in lt and "+2.34%" in lt and "today" in lt and "Not financial advice" in lt, lt[:300])
 check("live ticker snapshot wording", "As of" in lt and "Press any key" not in lt and "refreshes" not in lt, lt[-200:])
+check("live ticker includes price history chart", "PRICE HISTORY" in lt and "HIGH" in lt and "LOW" in lt and "NOW" in lt and "Today" in lt, lt[-500:])
 check("interval label", sc._interval_label(60) == "every minute" and sc._interval_label(30) == "every 30s" and sc._interval_label(120) == "every 2 min")
 check("cli interval default 60", sc.build_parser().parse_args(["--live", "AAPL"]).interval == 60.0)
 check("cli interval override", sc.build_parser().parse_args(["--live", "AAPL", "--interval", "15"]).interval == 15.0)
@@ -783,8 +797,8 @@ finally:
 # ---------------------------------------------------------------------------
 # Tests for 1.3.0 features (all offline / monkeypatched)
 # ---------------------------------------------------------------------------
-print("== 1.3.0 version & help ==")
-check("version is 1.3.0", sc.VERSION == "1.3.0", sc.VERSION)
+print("== version & help ==")
+check("version uses the current 1.3.x release", sc.VERSION.startswith("1.3."), sc.VERSION)
 _help = sc.build_parser().format_help()
 for _flag in ("--digest", "--portfolio", "--alert", "--export-watchlist", "--import-watchlist", "--export-portfolio", "--import-portfolio"):
     check(f"help lists {_flag}", _flag in _help)
@@ -825,7 +839,7 @@ finally:
     sc.Menu = _orig_menu_cls_main
 _base_vals = [i.value for i in _main_captured["items"]]
 _exp_vals = [i.value for i in _main_captured["kw"].get("expanded_items", [])]
-check("main menu title has version + market", "StockCrypto 1.3.0" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
+check("main menu title has version + market", f"StockCrypto {sc.VERSION}" in _main_captured["title"] and "US market" in _main_captured["title"], _main_captured["title"])
 check("main menu has daily digest", "digest" in _base_vals, _base_vals)
 check("main menu more has price alerts", "alerts" in _exp_vals, _exp_vals)
 

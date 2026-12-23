@@ -1,5 +1,23 @@
 ## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
 
+## [1.3.2] — Unreleased
+
+### Improved
+
+- Live ticker charts now show relative time labels, a highlighted current-price marker, period high/low/current values, and a tighter price scale that makes smaller movements easier to see.
+
+### Fixed
+
+- Keep live ticker chart rendering as one continuous series and validate chart inputs before plotting.
+
+
+## [1.3.1] — Unreleased
+
+### Added
+
+- Live ticker price-history charts for stocks (5-minute intraday samples) and crypto (hourly samples over 24 hours). Each successful refresh extends the rolling chart; history failures do not stop live quotes.
+
+
 All notable changes to StockCrypto are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 

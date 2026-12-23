@@ -1,5 +1,6 @@
 """Focused tests for package-level persistence primitives."""
 
+import io
 import json
 import StockCrypto
 import stockcrypto.app
@@ -20,7 +21,74 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.0")
+        self.assertEqual(StockCrypto.VERSION, "1.3.2")
+
+
+class LiveTickerTests(unittest.TestCase):
+    def test_crypto_history_is_extracted_with_real_timestamps(self):
+        payload = {"prices": [[1000, 10.0], [2000, 11.5], [3000, None], [4000, float("nan")], [5000, 12.0]]}
+        with patch("stockcrypto.app._get_json", return_value=payload):
+            self.assertEqual(
+                StockCrypto.fetch_live_history_points({"kind": "crypto", "id": "bitcoin"}),
+                [(1.0, 10.0), (2.0, 11.5), (5.0, 12.0)],
+            )
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}), [10.0, 11.5, 12.0])
+
+    def test_stock_history_is_extracted_with_real_timestamps(self):
+        payload = {"chart": {"result": [{
+            "timestamp": [100, 200, 300],
+            "indicators": {"quote": [{"close": [20.0, None, 21.5]}]},
+        }]}}
+        with patch("stockcrypto.app._get_json", return_value=payload):
+            self.assertEqual(
+                StockCrypto.fetch_live_history_points({"kind": "stock", "id": "AAPL"}),
+                [(100.0, 20.0), (300.0, 21.5)],
+            )
+
+    def test_history_failure_does_not_break_ticker(self):
+        with patch("stockcrypto.app._get_json", side_effect=NetworkError("history unavailable")):
+            self.assertEqual(
+                StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}),
+                [],
+            )
+
+    def test_compat_history_helper_handles_invalid_limit(self):
+        with patch("stockcrypto.app.fetch_live_history_points", return_value=[(1.0, 10.0)]):
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}, limit="bad"), [])
+
+    def test_live_frame_renders_chart_when_history_exists(self):
+        output = io.StringIO()
+        console = stockcrypto.app.make_console(file=output, force_terminal=False)
+        with patch("stockcrypto.app.plot_chart", return_value="sample chart") as chart:
+            StockCrypto.render_live_frame(
+                {"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"},
+                {"price": 100.0, "change_pct": 0.01},
+                0,
+                console,
+                interactive=False,
+                history=[98.0, 99.0, 100.0],
+            )
+        self.assertIn("PRICE HISTORY", output.getvalue())
+        self.assertIn("sample chart", output.getvalue())
+        self.assertEqual(chart.call_args.args[0], [98.0, 99.0, 100.0])
+
+    def test_each_noninteractive_refresh_extends_the_chart(self):
+        output = io.StringIO()
+        console = stockcrypto.app.make_console(file=output, force_terminal=False)
+        prices = iter([101.0, 102.0, 103.0])
+        with patch("stockcrypto.app.fetch_live_history_points", return_value=[(1000.0, 100.0)]), \
+             patch("stockcrypto.app.fetch_live", side_effect=lambda spec: {
+                 "price": next(prices), "change_pct": 0.01,
+             }), \
+             patch("stockcrypto.app.plot_chart", return_value="chart") as chart:
+            StockCrypto.flow_live_ticker(
+                {"kind": "stock", "id": "AAPL", "name": "Apple", "symbol": "AAPL"},
+                console,
+                max_ticks=3,
+                interval=0,
+            )
+        plotted = [call.args[0] for call in chart.call_args_list]
+        self.assertEqual(plotted, [[100.0, 101.0], [100.0, 101.0, 102.0], [100.0, 101.0, 102.0, 103.0]])
 
 
 class StorageTests(unittest.TestCase):

@@ -61,9 +61,11 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Currency conversion** — non-USD stocks show a rough `≈ $… USD` line (and
   `price_usd` in JSON) using a cached daily Yahoo Finance FX rate; pence (GBp)
   is handled as 1/100 of GBP.
-- **Live ticker** — a clearly highlighted price (green up, red down) that refreshes
-  every minute in the terminal (press any key to stop; use `--interval SECONDS` to
-  change the pace).
+- **Live ticker** — a clearly highlighted price (green up, red down), a rolling
+  price-history chart with relative time labels, a current-price marker, period
+  high/low labels and tighter price scaling (5-minute stock samples or hourly
+  crypto samples), plus live updates every minute (press any key to stop; use
+  `--interval SECONDS` to change the pace).
 - **Glossary** — 15 investing terms explained in plain English with examples.
 - **Exports** — save the current report as `.txt`, a self-contained `.html` page
   (with inline SVG chart) or a 1-year `.csv` history, into the `reports\` folder.
