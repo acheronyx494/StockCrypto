@@ -52,6 +52,10 @@ class LiveTickerTests(unittest.TestCase):
                 [],
             )
 
+    def test_compat_history_helper_handles_invalid_limit(self):
+        with patch("stockcrypto.app.fetch_live_history_points", return_value=[(1.0, 10.0)]):
+            self.assertEqual(StockCrypto.fetch_live_history({"kind": "crypto", "id": "bitcoin"}, limit="bad"), [])
+
     def test_live_frame_renders_chart_when_history_exists(self):
         output = io.StringIO()
         console = stockcrypto.app.make_console(file=output, force_terminal=False)
