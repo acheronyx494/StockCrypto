@@ -139,6 +139,31 @@ class ProviderTests(unittest.TestCase):
                 get_json("https://example.invalid")
 
 
+    def test_server_error_retries_then_succeeds(self):
+        failed = Mock(status_code=503, text="temporary outage", headers={})
+        succeeded = Mock(status_code=200, text='{"ok": true}', headers={})
+        with patch("stockcrypto.providers.http.requests.get", side_effect=[failed, succeeded]) as request, \\
+             patch("stockcrypto.providers.http.time.sleep"):
+            self.assertEqual(get_json("https://example.invalid"), {"ok": True})
+        self.assertEqual(request.call_count, 2)
+
+    def test_invalid_json_becomes_network_error(self):
+        response = Mock(status_code=200, text="not-json", headers={})
+        with patch("stockcrypto.providers.http.requests.get", return_value=response):
+            with self.assertRaises(NetworkError):
+                get_json("https://example.invalid")
+
+    def test_oversized_response_is_rejected_before_parsing(self):
+        response = Mock(
+            status_code=200,
+            text="{}",
+            headers={"Content-Length": str(6 * 1024 * 1024)},
+        )
+        with patch("stockcrypto.providers.http.requests.get", return_value=response):
+            with self.assertRaises(NetworkError):
+                get_json("https://example.invalid")
+
+
 class AnalysisTests(unittest.TestCase):
     def test_rsi_requires_sufficient_history(self):
         import pandas as pd
