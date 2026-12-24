@@ -6,7 +6,9 @@ import json
 import time
 from typing import Any, Optional
 
-import requests
+from stockcrypto._lazy import lazy_module
+
+requests = lazy_module("requests")
 
 from stockcrypto.config import MAX_RESPONSE_BYTES, USER_AGENT
 from stockcrypto.errors import NetworkError, RateLimited, UnknownAsset

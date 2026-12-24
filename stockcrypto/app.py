@@ -16,7 +16,6 @@ Not financial advice. Prices can be delayed or wrong.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import csv
 import io
@@ -36,28 +35,24 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 # ---------------------------------------------------------------------------
-# Third-party imports (fail with a friendly message if missing)
+# Third-party modules are loaded on first use to keep startup fast. The
+# installers and launchers check that they are present before starting.
 # ---------------------------------------------------------------------------
-try:
-    import numpy as np
-    import pandas as pd
-    import requests
-    from scipy import stats as sps
-    from rich import box
-    from rich.cells import cell_len
-    from rich.columns import Columns
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.rule import Rule
-    from rich.table import Table
-    from rich.text import Text
-except ImportError as _exc:  # pragma: no cover
-    sys.stderr.write(
-        "\nStockCrypto needs an update. Run the installer again:\n"
-        "  Windows: install.ps1\n"
-        "  macOS/Linux: ./install.sh\n\n"
-    )
-    raise SystemExit(1)
+from stockcrypto._lazy import lazy_attribute, lazy_module
+
+box = lazy_module("rich.box")
+cell_len = lazy_attribute("rich.cells", "cell_len")
+Columns = lazy_attribute("rich.columns", "Columns")
+Console = lazy_attribute("rich.console", "Console")
+Panel = lazy_attribute("rich.panel", "Panel")
+Rule = lazy_attribute("rich.rule", "Rule")
+Table = lazy_attribute("rich.table", "Table")
+Text = lazy_attribute("rich.text", "Text")
+
+np = lazy_module("numpy")
+pd = lazy_module("pandas")
+requests = lazy_module("requests")
+sps = lazy_module("scipy.stats")
 
 from stockcrypto.config import (
     ALERT_DIRECTIONS, ANSI_BOLD, ANSI_DIM, ANSI_ITALIC, ANSI_RESET, ANSI_REVERSE,
@@ -224,6 +219,8 @@ def _cache_age(payload: dict) -> float:
 def _cache_ts(payload: dict) -> Optional[datetime]:
     return _cache_ts_impl(payload, parse_iso)
 
+
+from stockcrypto.options import build_parser
 
 from stockcrypto.providers.http import get_json as _provider_get_json
 
@@ -1531,7 +1528,7 @@ def import_portfolio_csv(path: Any) -> tuple[int, int, int]:
 
 
 # ---------------------------------------------------------------------------
-# Analysis engine (NumPy + pandas + SciPy)
+# Analysis engine (NumPy + pandas + stdlib helpers)
 # ---------------------------------------------------------------------------
 from stockcrypto.analysis import (
     compute_beta, compute_bollinger, compute_macd, compute_rsi,
@@ -1560,6 +1557,29 @@ def colored_sparkline(values: Iterable[float]) -> Text:
 
 
 
+
+
+def _normal_quantile_5pct(loc: float, scale: float) -> float:
+    """5% normal quantile matching ``scipy.stats.norm.ppf(0.05, loc, scale)``."""
+    if scale <= 0.0:
+        return float("nan")
+    from statistics import NormalDist
+
+    return float(loc + scale * NormalDist().inv_cdf(0.05))
+
+
+def _sample_skew(values) -> float:
+    """Biased Fisher-Pearson skew matching ``scipy.stats.skew`` defaults."""
+    arr = np.asarray(values, dtype=float)
+    if arr.size == 0:
+        return float("nan")
+    mean = float(arr.mean())
+    centered = arr - mean
+    m2 = float(np.mean(centered * centered))
+    if not math.isfinite(m2) or m2 <= 0.0:
+        return float("nan")
+    m3 = float(np.mean(centered * centered * centered))
+    return float(m3 / (m2 ** 1.5))
 
 
 def analyze(asset: dict, bench: Optional[pd.Series] = None) -> dict:
@@ -1603,8 +1623,8 @@ def analyze(asset: dict, bench: Optional[pd.Series] = None) -> dict:
         sd = safe_float(daily.std())
         mu_d = safe_float(daily.mean())
         if sd is not None and mu_d is not None:
-            var95 = float(sps.norm.ppf(0.05, loc=mu_d, scale=sd))
-    skew = safe_float(sps.skew(daily)) if len(daily) >= 20 else None
+            var95 = _normal_quantile_5pct(mu_d, sd)
+    skew = safe_float(_sample_skew(daily)) if len(daily) >= 20 else None
     beta = compute_beta(closes, bench) if kind == "stock" else None
     mc = monte_carlo(closes, price)
 
@@ -1731,7 +1751,10 @@ def build_summary(asset: dict, m: dict) -> str:
 # Rendering: report, charts, text export, HTML export
 # ---------------------------------------------------------------------------
 import html as _html
-from rich.markup import escape as _resc
+
+from stockcrypto._lazy import lazy_attribute
+
+_resc = lazy_attribute("rich.markup", "escape")
 
 
 def _rule(console: Console, title: str) -> None:
@@ -5036,57 +5059,6 @@ def run_alert_cli(tokens: list[str], console: Console) -> int:
     console.print(Text("Check it any time with: StockCrypto --alert check", style="dim"))
     console.print(Text("  " + DISCLAIMER, style="dim"))
     return 0
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog=APP_NAME,
-        description="Look up any cryptocurrency or stock — live data and a plain-English report, right in your terminal.",
-        epilog=(
-            "Examples:\n"
-            "  StockCrypto                  open the interactive menu\n"
-            "  StockCrypto AAPL             report for Apple\n"
-            "  StockCrypto bitcoin          report for Bitcoin\n"
-            "  StockCrypto --compare AAPL bitcoin\n"
-            "  StockCrypto --overview       market overview\n"
-            "  StockCrypto --digest         your daily digest: watchlist, portfolio, alerts, movers\n"
-            "  StockCrypto --portfolio      paper portfolio summary and value history\n"
-            "  StockCrypto --alert AAPL above 200   add a price alert\n"
-            "  StockCrypto --alert check    check your alerts against the latest prices\n"
-            "  StockCrypto --live ethereum  live ticker (refreshes every 60s by default)\n"
-            "  StockCrypto --live AAPL --interval 30   refresh every 30 seconds\n"
-            "  StockCrypto --json AAPL      report as JSON for scripts\n"
-            "  StockCrypto --export-watchlist watchlist.csv   save watchlist to CSV\n"
-            "  StockCrypto --import-portfolio portfolio.csv   load holdings from CSV\n"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("asset", nargs="?", help="ticker or coin name for a direct report (e.g. AAPL, bitcoin)")
-    parser.add_argument("--version", action="store_true", help="show version and exit")
-    parser.add_argument("--offline", action="store_true", help="use saved data only — no internet requests")
-    parser.add_argument("--overview", action="store_true", help="print the market overview and exit")
-    parser.add_argument("--digest", action="store_true", help="print your daily digest (watchlist, portfolio, alerts, movers) and exit")
-    parser.add_argument("--portfolio", action="store_true", help="print your paper portfolio summary and exit")
-    parser.add_argument(
-        "--alert", nargs="+", metavar="ARG",
-        help="price alerts: '--alert AAPL above 200', '--alert list', '--alert check', '--alert remove N'",
-    )
-    parser.add_argument("--export-watchlist", metavar="FILE", help="save your watchlist to a CSV file and exit")
-    parser.add_argument("--import-watchlist", metavar="FILE", help="add assets to your watchlist from a CSV file and exit")
-    parser.add_argument("--export-portfolio", metavar="FILE", help="save your paper portfolio to a CSV file and exit")
-    parser.add_argument("--import-portfolio", metavar="FILE", help="load holdings into your paper portfolio from a CSV file and exit")
-    parser.add_argument("--compare", nargs=2, metavar=("ASSET_A", "ASSET_B"), help="compare two assets")
-    parser.add_argument("--live", metavar="ASSET", help="live ticker for one asset")
-    parser.add_argument(
-        "--interval", type=float, default=60.0, metavar="SECONDS",
-        help="live ticker refresh interval in seconds (default 60)",
-    )
-    parser.add_argument(
-        "--json", action="store_true",
-        help="print JSON instead of the terminal report (with an asset, --compare, --overview, --digest, --portfolio, --alert, or CSV flags)",
-    )
-    parser.add_argument("--no-color", action="store_true", help="turn off colours")
-    return parser
 
 
 def dependency_versions_match() -> bool:

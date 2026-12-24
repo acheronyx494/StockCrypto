@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 from typing import Iterable, Optional
 
-import numpy as np
-import pandas as pd
+from stockcrypto._lazy import lazy_module
+
+np = lazy_module("numpy")
+pd = lazy_module("pandas")
 
 
 from stockcrypto.utils import clamp, safe_float

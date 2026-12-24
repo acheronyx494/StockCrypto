@@ -1,6 +1,52 @@
-## Unreleased\n\n- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.\n- Keep help, version, JSON, and CSV import/export commands on normal stdout.\n\n# Changelog
+# Changelog
 
-## [1.3.4] — Unreleased
+All notable changes to StockCrypto are listed here. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+- Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.
+- Keep help, version, JSON, and CSV import/export commands on normal stdout.
+
+## [1.3.6] - 2026-12-23
+
+### Improved
+
+- **Faster startup and metadata commands.** `StockCrypto --version`, `--help`
+  and `python -m stockcrypto --version` are handled by a stdlib-only CLI path
+  without importing the application runtime. Inside the app, NumPy, pandas,
+  SciPy, requests, Rich and plotext are loaded lazily on first use. The two
+  `scipy.stats` calls used by `analyze` (normal 5% quantile for VaR and sample
+  skew) were replaced by numerically equivalent stdlib/NumPy helpers; the
+  `app.sps` attribute and SciPy dependency remain available for compatibility.
+- **Rust history normalization fast paths.** The optional PyO3 extension now
+  accepts contiguous `int64`/`float64` NumPy arrays zero-copy and returns NumPy
+  arrays. Chronologically sorted input skips sorting entirely; unsorted input
+  sorts compact row indices by timestamp, then keeps the last valid provider
+  row per duplicate date. Python lists are still accepted for backwards
+  compatibility.
+- **Faster provider-history boundary.** `_history_frame` passes contiguous
+  arrays directly to Rust instead of converting through Python lists, and
+  reconstructs the `DatetimeIndex` with the original time unit and timezone.
+- Added reproducible startup and history benchmarks in `benchmarks/`; measured
+  results and methodology are in `benchmarks/README.md`. On Windows/Python
+  3.15.3, `--version` dropped from 1607 ms to 49 ms, interactive menu readiness
+  from 1625 ms to 232 ms, and the release-built Rust core at 100k rows from
+  13.4 ms to 0.69 ms (sorted) and 22.4 ms to 4.08 ms (unsorted).
+
+### Fixed
+
+- Provider history with microsecond/second-resolution or timezone-aware dates
+  no longer loses its unit/timezone during Rust normalization, and long daily
+  histories no longer overflow pandas' default nanosecond reconstruction.
+- Invalid closes on a later duplicate date no longer erase an earlier valid row
+  for that date. The Python/pandas fallback now filters invalid closes before
+  duplicate resolution, matching the Rust core exactly.
+- The startup benchmark now reads Windows peak working set and CPU time from
+  the child handle after exit (the earlier harness reported near-zero values)
+  and omits misleading wrapper-only metrics for `.cmd`/console-script launchers.
+
+## [1.3.4] - 2026-12-22
 
 ### Added
 
@@ -16,7 +62,7 @@
 - Installed CLI entry point imports the runtime through the package-relative module, avoiding the legacy `StockCrypto` module/package name collision.
 - Treat mismatched volume arrays as missing volume data instead of failing history normalization.
 
-## [1.3.2] — Unreleased
+## [1.3.2] - 2026-12-22
 
 ### Improved
 
@@ -34,10 +80,7 @@
 - Live ticker price-history charts for stocks (5-minute intraday samples) and crypto (hourly samples over 24 hours). Each successful refresh extends the rolling chart; history failures do not stop live quotes.
 
 
-All notable changes to StockCrypto are listed here. Versions follow
-[Semantic Versioning](https://semver.org/).
-
-## [1.2.2] — 2026-12-22
+## [1.2.2] - 2026-12-22
 
 ### Changed
 

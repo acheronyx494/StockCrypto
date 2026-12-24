@@ -2,19 +2,27 @@
 
 import io
 import json
-import StockCrypto
-import stockcrypto.app
+import math
+import subprocess
+import sys
 import tempfile
 import unittest
+from statistics import NormalDist
 from unittest.mock import Mock, patch
 from pathlib import Path
 
+import StockCrypto
+import stockcrypto.app
+import stockcrypto.providers.normalize as normalize_provider
 from stockcrypto.analysis import compute_rsi, monte_carlo, period_return
+from stockcrypto.config import APP_NAME, VERSION
 from stockcrypto.errors import NetworkError, UnknownAsset
 from stockcrypto.models import AssetSpec, PortfolioHolding
 from stockcrypto.providers.http import get_json
 from stockcrypto.providers.normalize import _df_from_payload
 from stockcrypto.storage import load_json, save_json
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -22,7 +30,8 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.4")
+        self.assertEqual(StockCrypto.VERSION, "1.3.6")
+        self.assertEqual(VERSION, "1.3.6")
 
 
 class LiveTickerTests(unittest.TestCase):
@@ -93,6 +102,21 @@ class LiveTickerTests(unittest.TestCase):
 
 
 class HistoryNormalizationTests(unittest.TestCase):
+    def _normalize(self, index, closes, volumes, *, use_rust: bool):
+        original = normalize_provider._rust_normalize_history
+        if use_rust and original is None:
+            self.skipTest("Rust extension is not installed")
+        with patch.object(
+            normalize_provider, "_rust_normalize_history", original if use_rust else None
+        ):
+            return normalize_provider._history_frame(index, closes, volumes)
+
+    @staticmethod
+    def _modes():
+        yield False
+        if normalize_provider.RUST_ACCELERATION_AVAILABLE:
+            yield True
+
     def test_history_is_sorted_deduplicated_and_invalid_closes_removed(self):
         frame = _df_from_payload({
             "dates": ["2026-01-02", "2026-01-01", "2026-01-02", "2026-01-03"],
@@ -102,6 +126,86 @@ class HistoryNormalizationTests(unittest.TestCase):
         self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-02"])
         self.assertEqual(frame["close"].tolist(), [10.0, 21.0])
         self.assertEqual(frame["volume"].tolist(), [100.0, 210.0])
+
+    def test_history_frame_preserves_time_unit_and_timezone(self):
+        import pandas as pd
+
+        for unit in ("s", "ms", "us", "ns"):
+            base = pd.to_datetime(
+                ["2026-01-02 10:00:00.123456", "2026-01-01 09:30:00.000001"]
+            ).as_unit(unit)
+            for tz in (None, "UTC", "America/New_York"):
+                index = base.tz_localize(tz) if tz else base
+                expected = index.sort_values()
+                for use_rust in self._modes():
+                    with self.subTest(unit=unit, tz=tz, rust=use_rust):
+                        frame = self._normalize(index, [20.0, 10.0], [200.0, 100.0], use_rust=use_rust)
+                        self.assertEqual(frame.index.unit, unit)
+                        self.assertEqual(frame.index.tz, index.tz)
+                        self.assertEqual(frame.index.name, "date")
+                        self.assertEqual(frame.index.asi8.tolist(), expected.asi8.tolist())
+                        self.assertEqual(frame["close"].tolist(), [10.0, 20.0])
+                        self.assertEqual(frame["volume"].tolist(), [100.0, 200.0])
+
+    def test_invalid_close_on_later_duplicate_keeps_earlier_valid_row(self):
+        import pandas as pd
+
+        index = pd.to_datetime(["2026-01-02", "2026-01-01", "2026-01-02"])
+        for use_rust in self._modes():
+            with self.subTest(rust=use_rust):
+                frame = self._normalize(index, [20.0, 10.0, None], [200.0, 100.0, 300.0], use_rust=use_rust)
+                self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-02"])
+                self.assertEqual(frame["close"].tolist(), [10.0, 20.0])
+                self.assertEqual(frame["volume"].tolist(), [100.0, 200.0])
+
+    def test_empty_and_mismatched_inputs_match_across_modes(self):
+        import pandas as pd
+
+        cases = [
+            (pd.DatetimeIndex([]), [], []),
+            (pd.to_datetime(["2026-01-02", "2026-01-01"]), [2.0, 1.0], [10.0]),
+            (
+                pd.to_datetime(["2026-01-03", "2026-01-01", "2026-01-03", "2026-01-02"]),
+                [3.0, 1.0, 4.0, 0.0],
+                [30.0, 10.0, 40.0, 20.0],
+            ),
+        ]
+        for index, closes, volumes in cases:
+            for use_rust in self._modes():
+                with self.subTest(rows=len(index), rust=use_rust):
+                    frame = self._normalize(index, closes, volumes, use_rust=use_rust)
+                    if len(index) == 0:
+                        self.assertTrue(frame.empty)
+                        self.assertEqual(frame.index.name, "date")
+                    elif len(index) == 2:
+                        self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-02"])
+                        self.assertTrue(frame["volume"].isna().all())
+                    else:
+                        self.assertEqual(frame.index.strftime("%Y-%m-%d").tolist(), ["2026-01-01", "2026-01-03"])
+                        self.assertEqual(frame["close"].tolist(), [1.0, 4.0])
+                        self.assertEqual(frame["volume"].tolist(), [10.0, 40.0])
+
+    @unittest.skipUnless(normalize_provider.RUST_ACCELERATION_AVAILABLE, "Rust extension is not installed")
+    def test_rust_and_python_fallback_frames_are_identical(self):
+        import pandas as pd
+
+        us_index = pd.to_datetime(["2026-01-03 10:00:00.123456", "2026-01-01 09:30:00.000001"]).as_unit("us")
+        cases = [
+            (
+                pd.to_datetime(["2026-01-03", "2026-01-01", "2026-01-03", "2026-01-02"]),
+                [3.0, 1.0, float("nan"), 2.0],
+                [30.0, 10.0, 40.0, 20.0],
+            ),
+            (us_index.tz_localize("America/New_York"), [2.0, 1.0], [20.0, 10.0]),
+            (pd.DatetimeIndex([]), [], []),
+            (pd.to_datetime(["2026-01-01", "2026-01-02"]), [1.0, 2.0], [5.0]),
+        ]
+        for index, closes, volumes in cases:
+            with self.subTest(rows=len(index), unit=getattr(index, "unit", None), tz=getattr(index, "tz", None)):
+                rust = self._normalize(index, closes, volumes, use_rust=True)
+                python = self._normalize(index, closes, volumes, use_rust=False)
+                self.assertEqual(str(rust.index.dtype), str(python.index.dtype))
+                pd.testing.assert_frame_equal(rust, python, check_exact=True, check_index_type=True)
 
     def test_mismatched_volume_length_becomes_missing_values(self):
         frame = _df_from_payload({
@@ -183,6 +287,77 @@ class AnalysisTests(unittest.TestCase):
     def test_period_return_rejects_invalid_window(self):
         import pandas as pd
         self.assertIsNone(period_return(pd.Series([1.0, 1.1]), 0))
+
+    def test_normal_quantile_and_skew_match_scipy_semantics(self):
+        self.assertAlmostEqual(
+            stockcrypto.app._normal_quantile_5pct(10.0, 2.0),
+            10.0 + 2.0 * NormalDist().inv_cdf(0.05),
+            places=12,
+        )
+        self.assertTrue(math.isnan(stockcrypto.app._normal_quantile_5pct(10.0, 0.0)))
+        self.assertTrue(math.isnan(stockcrypto.app._normal_quantile_5pct(10.0, -1.0)))
+        self.assertAlmostEqual(stockcrypto.app._sample_skew([1.0, 2.0, 3.0, 4.0]), 0.0, places=12)
+        self.assertGreater(stockcrypto.app._sample_skew([1.0, 2.0, 3.0, 4.0, 100.0]), 1.0)
+        self.assertTrue(math.isnan(stockcrypto.app._sample_skew([5.0, 5.0, 5.0])))
+
+
+class StartupPathTests(unittest.TestCase):
+    def _run_python(self, code: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", code],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    def test_cli_version_fast_path_skips_app_and_heavy_imports(self):
+        result = self._run_python(
+            "import sys\n"
+            "from stockcrypto import cli\n"
+            "rc = cli.main(['--version'])\n"
+            "assert rc == 0, rc\n"
+            "assert 'stockcrypto.app' not in sys.modules\n"
+            "heavy = [m for m in ('numpy', 'pandas', 'scipy', 'requests', 'rich') if m in sys.modules]\n"
+            "assert not heavy, heavy\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"{APP_NAME} {VERSION}")
+
+    def test_cli_help_fast_path_skips_app_and_heavy_imports(self):
+        result = self._run_python(
+            "import sys\n"
+            "from stockcrypto import cli\n"
+            "rc = cli.main(['--help'])\n"
+            "assert rc == 0, rc\n"
+            "assert 'stockcrypto.app' not in sys.modules\n"
+            "assert 'numpy' not in sys.modules\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage:", result.stdout)
+        self.assertIn("--live", result.stdout)
+
+    def test_script_entry_version_fast_path(self):
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", str(REPO_ROOT / "StockCrypto.py"), "--version"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"{APP_NAME} {VERSION}")
+
+    def test_importing_app_defers_third_party_modules(self):
+        result = self._run_python(
+            "import sys\n"
+            "import stockcrypto.app\n"
+            "heavy = [m for m in ('numpy', 'pandas', 'scipy', 'requests', 'rich', 'plotext') if m in sys.modules]\n"
+            "assert not heavy, heavy\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "StockCrypto"
-VERSION = "1.3.4"
+VERSION = "1.3.6"
 _SOURCE_ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_HOME = _SOURCE_ROOT if (_SOURCE_ROOT / "requirements.txt").is_file() else Path.home() / ".stockcrypto"
 BASE_DIR = Path(os.environ.get("STOCKCRYPTO_HOME", str(_DEFAULT_HOME))).expanduser()

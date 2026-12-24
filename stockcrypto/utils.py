@@ -6,7 +6,9 @@ import math
 import re
 from typing import Any, Optional
 
-from rich.text import Text
+from stockcrypto._lazy import lazy_attribute
+
+Text = lazy_attribute("rich.text", "Text")
 
 from stockcrypto.config import (
     ANSI_ITALIC, ANSI_RESET, ANSI_BOLD, ANSI_DIM,

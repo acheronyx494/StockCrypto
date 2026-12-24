@@ -58,7 +58,8 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
 - **Faster, sturdier fetching** — watchlist/portfolio stock quotes and Compare
   lookups run in parallel, and HTTP requests retry up to 3 times with
   exponential backoff (honouring `Retry-After` on 429s).
-- **Rust-assisted history processing** — an optional native Rust extension sorts provider history, resolves duplicate dates consistently, and filters invalid closes. The normal Python/pandas fallback remains available when the extension is not built.
+- **Rust-assisted history processing** - an optional native Rust extension normalizes provider history directly from NumPy arrays, skips sorting when rows are already chronological, resolves duplicate dates consistently, and filters invalid closes. The normal Python/pandas fallback remains available when the extension is not built, and both paths preserve the input timestamp unit and timezone.
+- **Fast startup** - `--version` and `--help` use a stdlib-only CLI path that never imports the full app; heavy optional libraries (NumPy, pandas, SciPy, requests, Rich, plotext) load lazily when a feature actually needs them. Startup and history benchmarks live in `benchmarks/` with results in `benchmarks/README.md`.
 - **Currency conversion** — non-USD stocks show a rough `≈ $… USD` line (and
   `price_usd` in JSON) using a cached daily Yahoo Finance FX rate; pence (GBp)
   is handled as 1/100 of GBP.
@@ -97,8 +98,11 @@ The application is organized as a Python package. `StockCrypto.py` remains a thi
 - `stockcrypto/cache.py` — cache lifecycle, freshness, and pruning.
 - `stockcrypto/storage.py` and `stockcrypto/state.py` — atomic JSON persistence and state migration.
 - `stockcrypto/models.py` — typed shapes for normalized application data.
-- `stockcrypto/cli.py` and `stockcrypto/__main__.py` — package command entry points.
-- `tests/` — offline regression and package-level tests.
+- `stockcrypto/cli.py`, `stockcrypto/options.py`, and `stockcrypto/__main__.py` - package command entry points and the stdlib-only parser/fast path.
+- `stockcrypto/_lazy.py` - lazy module/attribute proxies used to defer optional heavy imports.
+- `rust/` - optional PyO3 extension (`numpy` array interface) with unit tests; `rust/Cargo.lock` pins its dependencies.
+- `benchmarks/` - startup and history-normalization benchmark harnesses plus recorded baseline/after JSON results and `benchmarks/README.md`.
+- `tests/` - offline regression and package-level tests (history parity, lazy startup paths, CLI fast path, Rust core).
 
 ## Requirements
 
@@ -311,8 +315,23 @@ rendering, portfolio math and value history, price alert evaluation and CLI,
 parallel quote fetching, retry/backoff, currency conversion, CSV import/export,
 HTML export, direct-name and ticker resolution, offline guards, cache pruning,
 crypto news parsing, `data.json` migration, `--json` output and the live ticker
-frame — all without touching the network. Your `data.json` is backed up and
+frame - all without touching the network. Your `data.json` is backed up and
 restored by the tests, and any feature tests use temporary files.
+
+The focused package suite covers Rust/Python history-normalization parity
+(timestamp units, timezones, duplicates with invalid closes, mismatched
+volumes), lazy third-party imports, the `--version`/`--help` fast path, the
+SciPy-free quantile/skew helpers, and persistence:
+
+```bash
+python -m unittest tests.test_package -v
+cargo test --manifest-path rust/Cargo.toml
+python -X utf8 benchmarks/benchmark_startup.py --json benchmarks/results/after-startup.json
+python -X utf8 benchmarks/benchmark_history.py --json benchmarks/results/after-history.json
+```
+
+See [`benchmarks/README.md`](benchmarks/README.md) for recorded baseline and
+after measurements and the Windows release-build notes.
 
 ## Disclaimer
 

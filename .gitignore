@@ -13,6 +13,7 @@ portfolio.csv
 dist/
 build/
 *.zip
+rust/target/
 
 # Editors / OS
 .vscode/

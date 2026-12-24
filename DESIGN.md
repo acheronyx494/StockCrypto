@@ -1,7 +1,7 @@
 # StockCrypto — Design
 
-Last updated: 2026-12-22
-Status: StockCrypto 1.3 modularization in progress
+Last updated: 2026-12-23
+Status: StockCrypto 1.3.6
 
 ## Intent
 
@@ -14,7 +14,8 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 - Top-tier report: rich-styled terminal output (green up / red down), braille charts, fundamentals, news, benchmark comparison, Monte Carlo range.
 - Features: Market overview (top 10, movers, trending, Fear & Greed, indexes), Daily digest, Price alerts, Compare (with year-to-date), Watchlist, Paper portfolio with value history, Live ticker, Glossary, HTML/CSV/TXT export, watchlist/portfolio CSV import-export, offline cache, recent lookups, market status in headers, USD conversion for non-USD stocks.
 - Live data with no API keys: CoinGecko (crypto), yfinance/Yahoo Finance (stocks, indices, news, fundamentals), Stooq fallback, alternative.me Fear & Greed.
-- NumPy + pandas + SciPy for analysis; an optional PyO3 Rust extension handles provider-history sorting, duplicate-date resolution and invalid-close filtering, with a Python/pandas fallback.
+- Python analysis and orchestration; the optional PyO3 Rust extension handles provider-history normalization directly on NumPy arrays (sorted-input fast path, compact-index sort for unsorted input), with a semantics-matching Python/pandas fallback. SciPy remains in the dependency set, while the two `scipy.stats` calls used for skew and the VaR normal quantile now have stdlib/NumPy equivalents to keep startup lazy.
+- Startup path: `stockcrypto/cli.py` answers `--version`/`--help` through `stockcrypto/options.py` before importing `app`; `stockcrypto/_lazy.py` defers NumPy, pandas, SciPy, requests, Rich and plotext until first use. `StockCrypto.py` remains a script/import compatibility shim.
 
 ## Non-goals
 
@@ -33,7 +34,7 @@ A beginner-friendly terminal app: type `StockCrypto`, pick **Crypto** or **Stock
 |---|---|---|
 | numpy | 2.5.5 | returns, volatility, drawdown, regression, sparkline, Monte Carlo |
 | pandas | 3.1.2 | time-series DataFrames, rolling windows, movers sorting, CSV export |
-| scipy | 1.18.1 | skew, kurtosis, normal quantiles for VaR / Monte Carlo |
+| scipy | 1.18.1 | optional compatibility (`app.sps`); VaR normal quantile and skew use stdlib/NumPy equivalents |
 | rich | 15.0.0 | report panels, tables, colors, spinners |
 | plotext | 5.3.2 | braille line charts in the terminal (6.x changed the API and breaks charts) |
 | yfinance | 1.9.0 | stock history, fundamentals, news, indexes |
@@ -238,9 +239,9 @@ All HTTP via `requests` (15 s timeout, UA header). `_get_json` retries up to 3 a
 
 Fetch fails + cached copy exists → report with amber banner `OFFLINE — showing cached data from <time>`. Otherwise friendly error screen with `Retry` / `Back` / `Quit`. `--offline` flag forces cache.
 
-## Analysis (NumPy + pandas + SciPy, with optional Rust history normalization)
+## Analysis (NumPy + pandas + stdlib helpers, with optional Rust history normalization)
 
-DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
+DataFrame indexed by date with `close`, `volume`; invalid closes are dropped before duplicate-date resolution (last valid row per date wins) in both the Rust core and the Python fallback. The history index keeps the provider/input timestamp unit and timezone.
 
 - Today's move: live price vs previous close.
 - Period returns 7d/30d/90d/1y over calendar days (nearest available row); if the history is too short for a period it shows `n/a` instead of pretending the first day was a year ago. Benchmark uses the same window.
@@ -249,7 +250,7 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 - RSI(14) Wilder → number + zone (≤30 oversold, ≥70 overbought, else neutral).
 - MACD(12,26,9): EMA line, signal, histogram.
 - Bollinger(20,2) %B.
-- Annualized volatility (std daily returns × √252 stocks / √365 crypto) + bucket; avg daily swing; largest 1-day gain/drop; max drawdown from running peak; beta (stocks); 95% 1-day VaR (SciPy norm); skew.
+- Annualized volatility (std daily returns × √252 stocks / √365 crypto) + bucket; avg daily swing; largest 1-day gain/drop; max drawdown from running peak; beta (stocks); 95% 1-day VaR (normal 5% quantile via stdlib `statistics.NormalDist`, matching `scipy.stats.norm.ppf(0.05, loc, scale)`); skew (Fisher-Pearson moment skew matching `scipy.stats.skew`).
 - Monte Carlo: 1,000 paths × 30 days, lognormal via drift (mean daily log return clipped) + std, seeded; percentiles 10/50/90.
 - Correlation matrix (`numpy.corrcoef`) for Compare.
 - Sparkline: NumPy min-max scale into `▁▂▃▄▅▆▇█`.
@@ -269,6 +270,7 @@ DataFrame indexed by date with `close`, `volume`; NaN rows dropped.
 - `--json` output: `StockCrypto --json AAPL`, `--json --compare A B`, `--json --overview`, `--json --digest`, `--json --portfolio`, `--json --alert list/check`, `--json --export-watchlist/--export-portfolio FILE` print a single JSON document (no ANSI) to stdout; errors go to stderr with a non-zero exit code.
 - 1.2.0 CLI: `--digest`, `--portfolio`, `--alert AAPL above 200` / `list` / `check` / `remove N`, CSV export/import round-trip; alert/digest/portfolio views all end with the disclaimer.
 - Offline suite `python tests/test_offline.py` (350+ checks) passes without network; CI runs it on Windows, macOS and Linux.
+- `python -m unittest tests.test_package` (30 tests) covers Rust/Python history parity, timestamp units/timezones, lazy startup imports and CLI fast paths; `cargo test --manifest-path rust/Cargo.toml` runs 8 normalization tests. Startup/history benchmark methodology and recorded results are in `benchmarks/README.md`.
 - Direct mode: `StockCrypto AAPL`, `StockCrypto TSLA`, `StockCrypto bitcoin`, `StockCrypto ethereum`, `StockCrypto PLTR`, typed coin name "dogwifhat" — complete reports.
 - Market overview, Compare (AAPL vs bitcoin), Watchlist add/list/remove, Portfolio add/list/remove, Live ticker (one refresh cycle), Glossary, About, Save .txt + .html + .csv.
 - Menu render states: sections, cursor bar, filter, no-match row, scroll overflow, More... expansion, empty states.

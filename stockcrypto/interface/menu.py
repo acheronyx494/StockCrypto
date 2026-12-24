@@ -6,7 +6,9 @@ import math
 import sys
 from typing import Any, Callable, Iterable, Optional
 
-from rich.cells import cell_len
+from stockcrypto._lazy import lazy_attribute
+
+cell_len = lazy_attribute("rich.cells", "cell_len")
 
 from stockcrypto.config import ANSI_RESET
 from stockcrypto.utils import clamp, strip_ansi

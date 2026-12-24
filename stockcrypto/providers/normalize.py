@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-import numpy as np
-import pandas as pd
+from stockcrypto._lazy import lazy_module
+
+np = lazy_module("numpy")
+pd = lazy_module("pandas")
 
 from stockcrypto.timeutils import local_now_str
 from stockcrypto.utils import safe_float
@@ -17,6 +19,30 @@ except ImportError:  # The optional accelerator is absent on unsupported builds.
     _rust_normalize_history = None
 
 RUST_ACCELERATION_AVAILABLE = _rust_normalize_history is not None
+RUST_NUMPY_INTERFACE = _rust_normalize_history is not None
+
+
+def _datetime_index_from_epoch(values, reference: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Rebuild a DatetimeIndex with the reference's exact unit and timezone.
+
+    The Rust core works in raw epoch integers. Pandas' default reconstruction
+    assumes nanoseconds, which both changes the time unit and overflows for long
+    daily histories, so pass the original unit explicitly through the index
+    dtype. Timezone-aware inputs store UTC epoch values in ``asi8`` and need
+    localizing to UTC before converting back to the original zone.
+    """
+    unit = getattr(reference, "unit", None)
+    if unit not in ("s", "ms", "us", "ns"):
+        unit = np.datetime_data(reference.dtype)[0]
+    out = pd.DatetimeIndex(
+        np.asarray(values, dtype=np.int64),
+        dtype=f"datetime64[{unit}]",
+        name="date",
+    )
+    tz = getattr(reference, "tz", None)
+    if tz is not None:
+        out = out.tz_localize("UTC").tz_convert(tz)
+    return out
 
 
 def _history_frame(index, closes, volumes) -> pd.DataFrame:
@@ -31,29 +57,34 @@ def _history_frame(index, closes, volumes) -> pd.DataFrame:
 
     # Stock and spot-crypto prices must be positive. Invalid volume values
     # should not contaminate volume-based analysis.
-    close_values = close.to_numpy(dtype="float64")
-    volume_values = volume.to_numpy(dtype="float64")
-    close = close.where(np.isfinite(close_values) & (close_values > 0))
-    volume = volume.where(np.isfinite(volume_values) & (volume_values >= 0))
+    close_values = np.ascontiguousarray(close.to_numpy(dtype="float64"), dtype=np.float64)
+    volume_values = np.ascontiguousarray(volume.to_numpy(dtype="float64"), dtype=np.float64)
 
     if _rust_normalize_history is not None:
         dates_out, closes_out, volumes_out = _rust_normalize_history(
-            idx.asi8.tolist(),
-            close.to_numpy(dtype="float64").tolist(),
-            volume.to_numpy(dtype="float64").tolist(),
+            np.ascontiguousarray(idx.asi8, dtype=np.int64),
+            close_values,
+            volume_values,
         )
-        out_index = pd.to_datetime(dates_out)
         return pd.DataFrame(
             {"close": closes_out, "volume": volumes_out},
-            index=pd.DatetimeIndex(out_index, name="date"),
+            index=_datetime_index_from_epoch(dates_out, idx),
         )
 
+    # Match the Rust core exactly: drop invalid closes before resolving
+    # duplicate dates so a later bad row cannot erase an earlier valid row.
+    close_ok = np.isfinite(close_values) & (close_values > 0.0)
+    volume_ok = np.isfinite(volume_values) & (volume_values >= 0.0)
     frame = pd.DataFrame(
-        {"close": close.to_numpy(), "volume": volume.to_numpy()},
+        {
+            "close": np.where(close_ok, close_values, np.nan),
+            "volume": np.where(volume_ok, volume_values, np.nan),
+        },
         index=idx,
     )
+    frame = frame[close_ok]
     frame = frame[~frame.index.duplicated(keep="last")].sort_index()
-    return frame.dropna(subset=["close"])
+    return frame
 
 
 def _df_to_payload(df: pd.DataFrame) -> dict:

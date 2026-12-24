@@ -1,0 +1,162 @@
+{
+  "rust_available": true,
+  "python": "3.15.3",
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "payload_roundtrip": {
+    "n=365 sorted": {
+      "rows": 365,
+      "unsorted": false,
+      "repeats": 25,
+      "python_fallback_ms": 1.318,
+      "rust_ms": 1.362,
+      "speedup_python_over_rust": 0.968,
+      "parity": false
+    },
+    "n=365 unsorted": {
+      "rows": 365,
+      "unsorted": true,
+      "repeats": 25,
+      "python_fallback_ms": 1.379,
+      "rust_ms": 1.494,
+      "speedup_python_over_rust": 0.923,
+      "parity": false
+    },
+    "n=1500 sorted": {
+      "rows": 1500,
+      "unsorted": false,
+      "repeats": 15,
+      "python_fallback_ms": 1.674,
+      "rust_ms": 2.921,
+      "speedup_python_over_rust": 0.573,
+      "parity": false
+    },
+    "n=1500 unsorted": {
+      "rows": 1500,
+      "unsorted": true,
+      "repeats": 15,
+      "python_fallback_ms": 1.813,
+      "rust_ms": 3.576,
+      "speedup_python_over_rust": 0.507,
+      "parity": false
+    },
+    "n=10000 sorted": {
+      "rows": 10000,
+      "unsorted": false,
+      "repeats": 7,
+      "python_fallback_ms": 4.456,
+      "rust_ms": 14.564,
+      "speedup_python_over_rust": 0.306,
+      "parity": false
+    },
+    "n=10000 unsorted": {
+      "rows": 10000,
+      "unsorted": true,
+      "repeats": 7,
+      "python_fallback_ms": 5.264,
+      "rust_ms": 20.735,
+      "speedup_python_over_rust": 0.254,
+      "parity": false
+    },
+    "n=100000 sorted": {
+      "rows": 100000,
+      "unsorted": false,
+      "repeats": 3,
+      "python_fallback_ms": 34.458,
+      "rust_ms": 140.669,
+      "speedup_python_over_rust": 0.245,
+      "parity": false
+    },
+    "n=100000 unsorted": {
+      "rows": 100000,
+      "unsorted": true,
+      "repeats": 3,
+      "python_fallback_ms": 52.29,
+      "rust_ms": 219.175,
+      "speedup_python_over_rust": 0.239,
+      "parity": false
+    }
+  },
+  "direct_core": {
+    "n=365 unsorted": {
+      "rows": 365,
+      "unsorted": true,
+      "repeats": 25,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 0.336,
+      "python_lists_ms": 0.161,
+      "speedup": 0.478,
+      "parity": true
+    },
+    "n=365 sorted": {
+      "rows": 365,
+      "unsorted": false,
+      "repeats": 25,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 0.213,
+      "python_lists_ms": 0.113,
+      "speedup": 0.533,
+      "parity": true
+    },
+    "n=1500 unsorted": {
+      "rows": 1500,
+      "unsorted": true,
+      "repeats": 15,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 1.542,
+      "python_lists_ms": 0.758,
+      "speedup": 0.492,
+      "parity": true
+    },
+    "n=1500 sorted": {
+      "rows": 1500,
+      "unsorted": false,
+      "repeats": 15,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 0.834,
+      "python_lists_ms": 0.465,
+      "speedup": 0.557,
+      "parity": true
+    },
+    "n=10000 unsorted": {
+      "rows": 10000,
+      "unsorted": true,
+      "repeats": 7,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 11.71,
+      "python_lists_ms": 6.58,
+      "speedup": 0.562,
+      "parity": true
+    },
+    "n=10000 sorted": {
+      "rows": 10000,
+      "unsorted": false,
+      "repeats": 7,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 5.715,
+      "python_lists_ms": 3.507,
+      "speedup": 0.614,
+      "parity": true
+    },
+    "n=100000 unsorted": {
+      "rows": 100000,
+      "unsorted": true,
+      "repeats": 3,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 136.703,
+      "python_lists_ms": 123.022,
+      "speedup": 0.9,
+      "parity": true
+    },
+    "n=100000 sorted": {
+      "rows": 100000,
+      "unsorted": false,
+      "repeats": 3,
+      "rust_interface": "python-lists",
+      "rust_core_ms": 59.115,
+      "python_lists_ms": 42.247,
+      "speedup": 0.715,
+      "parity": true
+    }
+  }
+}
