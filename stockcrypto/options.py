@@ -56,3 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-color", action="store_true", help="turn off colours")
     return parser
+
+
+_HELP_TEXT = None
+
+
+def format_help() -> str:
+    """Return the cached formatted help text."""
+    global _HELP_TEXT
+    if _HELP_TEXT is None:
+        _HELP_TEXT = build_parser().format_help()
+    return _HELP_TEXT

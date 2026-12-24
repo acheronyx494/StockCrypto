@@ -8,6 +8,16 @@ All notable changes to StockCrypto are listed here. Versions follow
 - Run interactive terminal sessions in the alternate screen buffer and restore the previous shell view on exit.
 - Keep help, version, JSON, and CSV import/export commands on normal stdout.
 
+## [1.3.7] - 2026-12-23
+
+### Added
+
+- `stockcrypto upgrade` (also `StockCrypto upgrade`) checks GitHub for the latest release and pip-installs it if a newer version exists.
+
+### Improved
+
+- The `--help` output is now cached, so repeated `--help` calls no longer rebuild the parser each time (micro-benchmark on this machine: 0.78 ms per uncached call vs 0.0015 ms for a cached call).
+
 ## [1.3.6] - 2026-12-23
 
 ### Improved

@@ -30,8 +30,8 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(StockCrypto, stockcrypto.app)
 
     def test_application_version(self):
-        self.assertEqual(StockCrypto.VERSION, "1.3.6")
-        self.assertEqual(VERSION, "1.3.6")
+        self.assertEqual(StockCrypto.VERSION, "1.3.7")
+        self.assertEqual(VERSION, "1.3.7")
 
 
 class LiveTickerTests(unittest.TestCase):
@@ -358,6 +358,38 @@ class StartupPathTests(unittest.TestCase):
             "assert not heavy, heavy\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class UpgradeAndHelpTests(unittest.TestCase):
+    def test_format_help_is_cached(self):
+        import stockcrypto.options as options
+
+        first = options.format_help()
+        second = options.format_help()
+        self.assertEqual(first, second)
+        self.assertIs(first, second)
+
+    def test_cli_upgrade_invokes_run_upgrade(self):
+        from stockcrypto import cli
+
+        with patch("stockcrypto.upgrade.run_upgrade", return_value=0) as mock:
+            rc = cli.main(["upgrade"])
+        self.assertEqual(rc, 0)
+        mock.assert_called_once_with()
+
+    def test_run_upgrade_already_current(self):
+        from stockcrypto import upgrade
+
+        with patch.object(upgrade, "_fetch_latest_tag", return_value=VERSION):
+            rc = upgrade.run_upgrade()
+        self.assertEqual(rc, 0)
+
+    def test_is_newer_compares_versions(self):
+        from stockcrypto import upgrade
+
+        self.assertTrue(upgrade.is_newer("v1.3.8", "1.3.7"))
+        self.assertFalse(upgrade.is_newer("v1.3.7", "1.3.7"))
+        self.assertFalse(upgrade.is_newer("v1.3.6", "1.3.7"))
 
 
 if __name__ == "__main__":

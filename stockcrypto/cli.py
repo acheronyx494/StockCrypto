@@ -14,10 +14,14 @@ def _fast_main(argv: list[str]) -> Optional[int]:
         print(f"{APP_NAME} {VERSION}")
         return 0
     if argv in (["--help"], ["-h"]):
-        from .options import build_parser
+        from .options import format_help
 
-        sys.stdout.write(build_parser().format_help())
+        sys.stdout.write(format_help())
         return 0
+    if argv == ["upgrade"]:
+        from .upgrade import run_upgrade
+
+        return run_upgrade()
     return None
 
 

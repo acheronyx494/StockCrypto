@@ -59,7 +59,7 @@ No API keys. No browser. No GUI. Everything runs right in your terminal.
   lookups run in parallel, and HTTP requests retry up to 3 times with
   exponential backoff (honouring `Retry-After` on 429s).
 - **Rust-assisted history processing** - an optional native Rust extension normalizes provider history directly from NumPy arrays, skips sorting when rows are already chronological, resolves duplicate dates consistently, and filters invalid closes. The normal Python/pandas fallback remains available when the extension is not built, and both paths preserve the input timestamp unit and timezone.
-- **Fast startup** - `--version` and `--help` use a stdlib-only CLI path that never imports the full app; heavy optional libraries (NumPy, pandas, SciPy, requests, Rich, plotext) load lazily when a feature actually needs them. Startup and history benchmarks live in `benchmarks/` with results in `benchmarks/README.md`.
+- **Fast startup** - `--version` and `--help` use a stdlib-only CLI path that never imports the full app; heavy optional libraries (NumPy, pandas, SciPy, requests, Rich, plotext) load lazily when a feature actually needs them; the `--help` text is cached. `stockcrypto upgrade` checks GitHub for the latest release and pip-installs it if newer. Startup and history benchmarks live in `benchmarks/` with results in `benchmarks/README.md`.
 - **Currency conversion** — non-USD stocks show a rough `≈ $… USD` line (and
   `price_usd` in JSON) using a cached daily Yahoo Finance FX rate; pence (GBp)
   is handled as 1/100 of GBP.
